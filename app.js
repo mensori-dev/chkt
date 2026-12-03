@@ -1,0 +1,1013 @@
+"use strict";
+
+const DAYS_SHORT = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
+const DAYS_FULL = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"];
+const MONTHS_GEN = ["января", "февраля", "марта", "апреля", "мая", "июня",
+  "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+const SCREENS = ["today", "week", "calls", "more"];
+const THEMES = ["paper", "night", "sunset", "polar"];
+const THEME_BG = {
+  paper: "#f7f6f3",
+  night: "#0f1418",
+  sunset: "#fdf4ee",
+  polar: "#0b1120",
+};
+const SETTINGS_KEY = "chkt.settings.v1";
+const CACHE_KEY = "chkt.cache.v1";
+
+const state = {
+  data: null,
+  group: null,
+  screen: "today",
+  weekDate: null,
+  offline: false,
+  swiped: 0,
+};
+
+const defaults = {
+  theme: "auto",
+  glass: "off",
+  motion: "full",
+  size: "normal",
+  compact: false,
+  teacher: true,
+  firstRun: true,
+};
+
+let settings = loadSettings();
+
+const $ = (id) => document.getElementById(id);
+
+/* ---------- телеграм ---------- */
+
+function getTg() {
+  return window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+}
+
+function haptic(kind) {
+  const t = getTg();
+  if (!t || !t.HapticFeedback) return;
+  try {
+    if (kind === "select") t.HapticFeedback.selectionChanged();
+    else if (kind === "soft") t.HapticFeedback.impactOccurred("light");
+    else t.HapticFeedback.impactOccurred("medium");
+  } catch (e) {}
+}
+
+window.__onTgScript = function () {
+  const t = getTg();
+  if (!t) return;
+  try {
+    t.ready();
+    t.expand();
+    t.onEvent("themeChanged", applyTheme);
+    if (t.setHeaderColor) t.setHeaderColor(THEME_BG[resolvedTheme()] || "#f7f6f3");
+    if (t.setBackgroundColor) t.setBackgroundColor(THEME_BG[resolvedTheme()] || "#f7f6f3");
+  } catch (e) {}
+  applyTheme();
+};
+
+/* ---------- настройки ---------- */
+
+function loadSettings() {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (raw) return Object.assign({}, defaults, JSON.parse(raw), { firstRun: false });
+  } catch (e) {}
+  const s = Object.assign({}, defaults);
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) s.motion = "reduced";
+  return s;
+}
+
+function saveSettings() {
+  const { firstRun, ...rest } = settings;
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(rest)); } catch (e) {}
+}
+
+function lowEnd() {
+  const cores = navigator.hardwareConcurrency || 8;
+  const mem = navigator.deviceMemory || 8;
+  return cores <= 4 || mem <= 2;
+}
+
+function isDarkSystem() {
+  const t = getTg();
+  if (t && t.colorScheme) return t.colorScheme === "dark";
+  return window.matchMedia("(prefers-color-scheme: dark)").matches;
+}
+
+function resolvedTheme() {
+  if (settings.theme !== "auto") return settings.theme;
+  return isDarkSystem() ? "night" : "paper";
+}
+
+function applyTheme() {
+  const root = document.documentElement;
+  const th = resolvedTheme();
+  root.dataset.theme = th;
+  root.dataset.glass = settings.glass;
+  root.dataset.motion = settings.motion;
+  root.dataset.size = settings.size;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", THEME_BG[th] || "#f7f6f3");
+  const t = getTg();
+  if (t && t.setHeaderColor) {
+    try { t.setHeaderColor(THEME_BG[th]); } catch (e) {}
+  }
+}
+
+function setSetting(key, value) {
+  settings[key] = value;
+  settings.firstRun = false;
+  saveSettings();
+  applyTheme();
+  haptic("soft");
+  if (state.screen === "today") renderToday(false);
+  if (state.screen === "week") renderWeek(false);
+  if (state.screen === "more") renderMore();
+}
+
+/* ---------- данные ---------- */
+
+async function load() {
+  try {
+    const r = await fetch("schedule.json?t=" + Date.now(), { cache: "no-store" });
+    if (!r.ok) throw new Error("schedule.json: " + r.status);
+    const text = await r.text();
+    try { localStorage.setItem(CACHE_KEY, text); } catch (e) {}
+    state.offline = false;
+    return JSON.parse(text);
+  } catch (e) {
+    const cached = localStorage.getItem(CACHE_KEY);
+    if (cached) {
+      state.offline = true;
+      return JSON.parse(cached);
+    }
+    throw e;
+  }
+}
+
+function isoToday() {
+  const d = new Date();
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" +
+    String(d.getDate()).padStart(2, "0");
+}
+
+function isoOf(d) {
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" +
+    String(d.getDate()).padStart(2, "0");
+}
+
+function dayByDate(date) {
+  if (!state.data) return null;
+  return state.data.days.find((d) => d.date === date) || null;
+}
+
+function allGroups() {
+  if (!state.data) return [];
+  const set = new Set();
+  for (const d of state.data.days) for (const g of Object.keys(d.groups)) set.add(g);
+  return [...set].sort((a, b) => {
+    const ma = a.match(/^(.*?)(\d+)$/), mb = b.match(/^(.*?)(\d+)$/);
+    if (!ma || !mb) return a.localeCompare(b, "ru");
+    const c = ma[1].localeCompare(mb[1], "ru");
+    return c !== 0 ? c : Number(ma[2]) - Number(mb[2]);
+  });
+}
+
+function groupLessons(day, group) {
+  if (!day) return [];
+  return (day.groups[group] || []).slice().sort((a, b) => a.n - b.n);
+}
+
+function parseRange(time) {
+  if (!time) return null;
+  const m = time.match(/(\d{1,2}):(\d{2})\s*[-–]\s*(\d{1,2}):(\d{2})/);
+  if (!m) return null;
+  return { start: +m[1] * 60 + +m[2], end: +m[3] * 60 + +m[4] };
+}
+
+function nowSec() {
+  if (typeof window.__nowMin === "number") return window.__nowMin * 60;
+  const d = new Date();
+  return d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds();
+}
+
+function nowMin() {
+  return Math.floor(nowSec() / 60);
+}
+
+function mmss(sec) {
+  const s = Math.max(0, Math.ceil(sec));
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+}
+
+function fmtDate(date) {
+  const d = new Date(date + "T12:00:00");
+  return d.getDate() + " " + MONTHS_GEN[d.getMonth()];
+}
+
+function longDate(date) {
+  const d = new Date(date + "T12:00:00");
+  return DAYS_FULL[d.getDay()] + ", " + d.getDate() + " " + MONTHS_GEN[d.getMonth()];
+}
+
+function shortDate(date) {
+  const d = new Date(date + "T12:00:00");
+  const diff = Math.round((d - new Date(isoToday() + "T12:00:00")) / 86400000);
+  if (diff === 0) return "сегодня";
+  if (diff === 1) return "завтра";
+  if (diff === -1) return "вчера";
+  return DAYS_FULL[d.getDay()];
+}
+
+function plural(n, one, few, many) {
+  const m10 = n % 10, m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return one;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20)) return few;
+  return many;
+}
+
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function roomOf(l) {
+  const r = (l.room || "").trim();
+  return r && r !== "-" && r !== "—" ? r : "";
+}
+
+function metaOf(l) {
+  const parts = [];
+  if (settings.teacher && l.teacher) parts.push(l.teacher);
+  const room = roomOf(l);
+  if (room) parts.push("каб. " + room);
+  if (!parts.length) return l.flags && l.flags.includes("self") ? "самостоятельная работа" : "";
+  return parts.join(" · ");
+}
+
+/* ---------- отрисовка ---------- */
+
+function lessonRow(l, status, index) {
+  const cls = ["pair"];
+  if (status === "now") cls.push("pair--now");
+  if (status === "past") cls.push("pair--past");
+  const tag = l.flags && l.flags.includes("remote") ? '<span class="pair__tag">дист.</span>'
+    : l.flags && l.flags.includes("self") && !/сам\.?\s*раб/i.test(l.subject)
+      ? '<span class="pair__tag">сам.</span>' : "";
+  const meta = metaOf(l);
+  const at = l.time ? esc(l.time.split(/[-–]/)[0]) : "";
+  return '<li class="' + cls.join(" ") + '" style="--i:' + (index || 0) + '" data-n="' + l.n + '" role="button" tabindex="0">' +
+    '<div class="pair__time"><span class="pair__n">' + l.n + '<span> п.</span></span>' +
+    '<span class="pair__at">' + at + "</span></div>" +
+    '<div class="pair__body"><div class="pair__subj">' + esc(l.subject) + tag + "</div>" +
+    (meta ? '<div class="pair__meta">' + esc(meta) + "</div>" : "") + "</div>" +
+    '<svg class="pair__chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></li>';
+}
+
+function notesBlock(lessons) {
+  const notes = lessons.filter((l) => l.n === 0);
+  if (!notes.length) return "";
+  return notes.map((l) =>
+    '<div class="alert"><b>Особый режим.</b><div>' + esc(l.subject) +
+    (l.teacher ? " · " + esc(l.teacher) : "") +
+    (l.room ? " · каб. " + esc(l.room) : "") + "</div></div>"
+  ).join("");
+}
+
+function heroFor(day, group) {
+  if (!day) {
+    return '<div class="hero hero--empty"><div class="hero__label hero__label--quiet">нет данных</div>' +
+      '<p class="hero__empty">На этот день расписание ещё не выложили. Как только появится на сайте, оно будет здесь.</p></div>';
+  }
+  const all = groupLessons(day, group);
+  const lessons = all.filter((l) => l.n > 0);
+  if (!lessons.length) {
+    const note = all.find((l) => l.n === 0);
+    if (note) {
+      return '<div class="hero hero--empty"><div class="hero__label hero__label--quiet">особый режим</div>' +
+        '<p class="hero__subj">' + esc(note.subject) + "</p>" +
+        (note.teacher ? '<div class="hero__meta">' + esc(note.teacher) + "</div>" : "") + "</div>";
+    }
+    return '<div class="hero hero--empty"><div class="hero__label hero__label--quiet">свободно</div>' +
+      '<p class="hero__empty">У твоей группы на этот день пар нет.</p></div>';
+  }
+  const isToday = day.date === isoToday();
+  const now = nowMin();
+
+  let cur = null, next = null;
+  for (const l of lessons) {
+    const r = parseRange(l.time);
+    if (!r) continue;
+    if (isToday && now >= r.start && now < r.end) cur = { l, r };
+    if (r.start > now && !next) next = { l, r };
+  }
+
+  if (cur) {
+    const startS = cur.r.start * 60;
+    const endS = cur.r.end * 60;
+    const totalS = endS - startS;
+    const pct = Math.max(1.5, Math.min(100, ((nowSec() - startS) / totalS) * 100)).toFixed(3);
+    return '<div class="hero hero--live" id="heroLive" data-start-s="' + startS + '" data-end-s="' + endS + '">' +
+      '<div class="hero__label"><i></i>сейчас идёт</div>' +
+      '<div class="hero__n">' + cur.l.n + " пара · " + esc(cur.l.time) + "</div>" +
+      '<p class="hero__subj">' + esc(cur.l.subject) + "</p>" +
+      '<div class="hero__meta">' + esc(metaOf(cur.l)) + "</div>" +
+      '<div class="hero__time"><span>' + esc(cur.l.time) + "</span>" +
+      '<span class="hero__left">осталось ' + mmss(endS - nowSec()) + "</span></div>" +
+      '<div class="hero__bar"><i style="width:' + pct + '%"></i></div></div>';
+  }
+
+  if (isToday && next) {
+    return '<div class="hero" id="heroNext" data-start-s="' + (next.r.start * 60) + '">' +
+      '<div class="hero__label hero__label--quiet">дальше</div>' +
+      '<div class="hero__n">' + next.l.n + " пара · " + esc(next.l.time) + "</div>" +
+      '<p class="hero__subj">' + esc(next.l.subject) + "</p>" +
+      '<div class="hero__meta">' + esc(metaOf(next.l)) + "</div>" +
+      '<div class="hero__time"><span class="hero__count">через ' + mmss(next.r.start * 60 - nowSec()) + "</span>" +
+      '<span class="hero__left">' + esc(next.l.time) + "</span></div></div>";
+  }
+
+  if (isToday) {
+    return '<div class="hero hero--empty"><div class="hero__label hero__label--quiet">свободно</div>' +
+      '<p class="hero__empty">На сегодня всё. Пар больше нет.</p></div>';
+  }
+
+  const first = lessons[0];
+  return '<div class="hero hero--empty"><div class="hero__label hero__label--quiet">' +
+    esc(DAYS_FULL[new Date(day.date + "T12:00:00").getDay()]) + "</div>" +
+    '<div class="hero__n">' + first.n + " пара · " + esc(first.time) + "</div>" +
+    '<p class="hero__subj">' + esc(first.subject) + "</p>" +
+    '<div class="hero__meta">' + esc(metaOf(first)) + "</div></div>";
+}
+
+/* ---------- живой отсчёт ---------- */
+
+let heroTickMin = null;
+let heroExpired = false;
+
+function tickHero() {
+  if (document.hidden) return;
+  const live = $("heroLive");
+  const next = $("heroNext");
+  const sec = nowSec();
+
+  if (live) {
+    const endS = Number(live.dataset.endS);
+    const startS = Number(live.dataset.startS);
+    const leftS = endS - sec;
+    if (leftS <= 0) {
+      if (!heroExpired) {
+        heroExpired = true;
+        renderToday(false);
+      }
+      return;
+    }
+    const totalS = endS - startS;
+    const pct = Math.max(1.5, Math.min(100, ((sec - startS) / totalS) * 100)).toFixed(3);
+    const left = live.querySelector(".hero__left");
+    if (left) left.textContent = "осталось " + mmss(leftS);
+    const bar = live.querySelector(".hero__bar i");
+    if (bar) bar.style.width = pct + "%";
+  }
+
+  if (next) {
+    const leftS = Number(next.dataset.startS) - sec;
+    const cnt = next.querySelector(".hero__count");
+    if (cnt) cnt.textContent = "через " + mmss(leftS);
+    if (leftS <= 0 && !heroExpired) {
+      heroExpired = true;
+      renderToday(false);
+    }
+  }
+
+  const min = Math.floor(sec / 60);
+  if (heroTickMin === null) { heroTickMin = min; return; }
+  if (min !== heroTickMin) {
+    heroTickMin = min;
+    if (live && settings.motion === "full" && state.screen === "today") haptic("soft");
+  }
+}
+
+function stamp(day) {
+  if (!day || !state.data.generatedAt) return "";
+  const gen = new Date(state.data.generatedAt);
+  const s = "данные на " + String(gen.getHours()).padStart(2, "0") + ":" +
+    String(gen.getMinutes()).padStart(2, "0") + " · ";
+  return '<span>' + esc(s) + '</span><a href="https://21chkt.ru/raspisanie" target="_blank" rel="noopener">официальное расписание</a>';
+}
+
+function animateList(el) {
+  el.classList.add("is-anim");
+  clearTimeout(el.__animTimer);
+  el.__animTimer = setTimeout(() => el.classList.remove("is-anim"), 1200);
+}
+
+function put(id, html) {
+  const el = $(id);
+  if (el && el.innerHTML !== html) el.innerHTML = html;
+}
+
+function renderToday(animate) {
+  if (!state.data) return;
+  const today = isoToday();
+  const day = dayByDate(today);
+
+  put("barDate", '<span class="bar__rel">' + esc(shortDate(today)) + '</span>' +
+    '<span class="bar__big">' + esc(fmtDate(today)) + "</span>");
+  heroTickMin = null;
+
+  const alerts = [];
+  if (!day) {
+    if ([0, 6].includes(new Date().getDay())) {
+      alerts.push('<div class="alert"><div>Сегодня выходной. Расписание на будни появится в «Неделе».</div></div>');
+    } else {
+      alerts.push('<div class="alert"><div><b>На сегодня расписания ещё нет.</b> ' +
+        'Файл на сайте техникума не обновили. <a href="https://21chkt.ru/raspisanie" target="_blank" rel="noopener">Открыть сайт</a></div></div>');
+    }
+  }
+  put("alertSlot", alerts.join(""));
+
+  const lessons = groupLessons(day, state.group);
+  put("heroSlot", day ? heroFor(day, state.group) : "");
+  if ($("heroLive")) heroExpired = false;
+  put("todayNotes", day ? notesBlock(lessons) : "");
+
+  const visible = lessons.filter((l) => l.n > 0).filter((l) => {
+    if (!day || !settings.compact || day.date !== today) return true;
+    const r = parseRange(l.time);
+    return !r || nowMin() < r.end;
+  });
+
+  const listHtml = visible.map((l, i) => {
+    const r = parseRange(l.time);
+    let status = "future";
+    if (day.date === today && r) {
+      const n = nowMin();
+      if (n >= r.end) status = "past";
+      else if (n >= r.start) status = "now";
+    }
+    return lessonRow(l, status, i);
+  }).join("");
+
+  put("todayList", listHtml);
+  $("todayList").hidden = !listHtml.trim();
+  if (animate && listHtml.trim()) animateList($("todayList"));
+  put("todayStamp", day ? stamp(day) : "");
+  renderOffline();
+}
+
+function weekStart(dateStr) {
+  const d = new Date(dateStr + "T12:00:00");
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  return d;
+}
+
+function renderWeek(animate) {
+  if (!state.data) return;
+  const days = state.data.days;
+  if (!days.length) return;
+  const today = isoToday();
+  if (!state.weekDate || !days.some((d) => d.date === state.weekDate)) {
+    const next = days.find((d) => d.date >= today);
+    state.weekDate = (next || days[days.length - 1]).date;
+  }
+
+  const monday = weekStart(state.weekDate);
+  const chips = [];
+  for (let i = 0; i < 5; i++) {
+    const dt = new Date(monday);
+    dt.setDate(monday.getDate() + i);
+    const date = isoOf(dt);
+    const day = dayByDate(date);
+    const groupDay = day ? (day.groups[state.group] || []) : [];
+    const pairs = groupDay.filter((l) => l.n > 0).length;
+    const notes = groupDay.length - pairs;
+    const label = pairs ? pairs + " п." : notes ? "практ." : "—";
+    const cls = ["day"];
+    if (date === state.weekDate) cls.push("is-on");
+    if (date === isoToday()) cls.push("is-today");
+    if (!day) cls.push("is-empty");
+    chips.push('<button type="button" class="' + cls.join(" ") + '" data-date="' + date + '"' +
+      (day ? "" : " disabled") + ">" +
+      '<span class="day__wd">' + ["пн", "вт", "ср", "чт", "пт"][i] + "</span>" +
+      '<span class="day__num">' + dt.getDate() + "</span>" +
+      '<span class="day__count">' + (day ? label : "—") + "</span></button>");
+  }
+  put("dayChips", chips.join(""));
+
+  const day = dayByDate(state.weekDate);
+  const lessons = groupLessons(day, state.group);
+  const pairs = lessons.filter((l) => l.n > 0).length;
+
+  const head = $("weekHead");
+  const headHtml = day
+    ? '<span class="week-head__date">' + esc(longDate(day.date)) + "</span>" +
+      '<span class="week-head__count">' + (pairs ? pairs + " " + plural(pairs, "пара", "пары", "пар") : "пар нет") + "</span>"
+    : '<span class="week-head__date">нет данных</span><span class="week-head__count"></span>';
+  if (head.innerHTML !== headHtml) head.innerHTML = headHtml;
+  if (animate) {
+    head.classList.remove("flip");
+    void head.offsetWidth;
+    head.classList.add("flip");
+  }
+
+  put("weekNotes", day ? notesBlock(lessons) : "");
+  put("weekList", lessons.filter((l) => l.n > 0).map((l, i) => {
+    let status = "future";
+    const r = parseRange(l.time);
+    if (day.date === isoToday() && r) {
+      const n = nowMin();
+      if (n >= r.end) status = "past";
+      else if (n >= r.start) status = "now";
+    }
+    return lessonRow(l, status, i);
+  }).join(""));
+  $("weekList").hidden = !$("weekList").innerHTML.trim();
+  if (animate && !$("weekList").hidden) animateList($("weekList"));
+  put("weekStamp", day ? stamp(day) : "");
+}
+
+function renderCalls() {
+  if (!state.data) return;
+  const calls = state.data.calls || {};
+  const col = (key, title) => {
+    const list = calls[key] || [];
+    const rows = [];
+    for (let i = 0; i < list.length; i++) {
+      const r = parseRange(list[i]);
+      if (!r) continue;
+      const prev = i > 0 ? parseRange(list[i - 1]) : null;
+      if (prev) {
+        const gap = r.start - prev.end;
+        rows.push('<div class="call call--break">перерыв ' + gap + " мин" + (gap >= 50 ? " · кл. час" : "") + "</div>");
+      }
+      rows.push('<div class="call"><b>' + (i + 1) + "</b><span>" + esc(list[i]).replace("-", " – ") + "</span></div>");
+    }
+    return '<div class="calls__col"><div class="calls__head">' + title + "</div>" + rows.join("") + "</div>";
+  };
+  $("callsBox").innerHTML = col("A", "пн · вт · пт") + col("B", "ср · чт");
+}
+
+function renderOffline() {
+  $("offline").hidden = !state.offline;
+}
+
+/* ---------- настройки: экран ---------- */
+
+function renderMore() {
+  const pick = (id, attr, value) => {
+    const box = $(id);
+    if (!box) return;
+    box.querySelectorAll("button").forEach((b) => {
+      b.classList.toggle("is-on", b.dataset[attr] === value);
+    });
+  };
+
+  const themeBox = $("themePicker");
+  if (!themeBox.children.length) {
+    themeBox.innerHTML =
+      '<button type="button" class="theme" data-theme-swatch="auto" data-theme-pick="auto" title="Как в системе" aria-label="Как в системе">' +
+      '<span class="theme__sw"></span><span class="theme__name">Система</span></button>' +
+      THEMES.map((t) =>
+        '<button type="button" class="theme" data-theme-swatch="' + t + '" data-theme-pick="' + t + '">' +
+        '<span class="theme__sw"></span><span class="theme__name">' + ({
+          paper: "Бумага", night: "Ночь", sunset: "Закат", polar: "Полярное",
+        })[t] + "</span></button>").join("");
+  }
+  themeBox.querySelectorAll(".theme").forEach((b) => {
+    b.classList.toggle("is-on", b.dataset.themePick === settings.theme);
+  });
+
+  pick("glassPicker", "glass", settings.glass);
+  pick("motionPicker", "motion", settings.motion);
+  pick("sizePicker", "size", settings.size);
+
+  $("optCompact").checked = !!settings.compact;
+  $("optTeacher").checked = !!settings.teacher;
+  $("groupCurrent").textContent = state.group || "—";
+
+  $("glassHint").textContent = lowEnd()
+    ? "Телефон слабоват для размытия: если начнёт тормозить, верни «Выкл»."
+    : "Размывает только шапку, карточку и меню. Список остаётся чётким.";
+
+  if (state.data && state.data.generatedAt) {
+    const g = new Date(state.data.generatedAt);
+    $("dataStamp").textContent = "данные обновлены " + g.getDate() + " " +
+      MONTHS_GEN[g.getMonth()] + ", " + String(g.getHours()).padStart(2, "0") + ":" +
+      String(g.getMinutes()).padStart(2, "0");
+  }
+}
+
+/* ---------- группа ---------- */
+
+function openGroups() {
+  if (!state.data) return;
+  $("groupSearch").value = "";
+  paintGroups("");
+  showSheetSoft($("groupSheet"));
+  setTimeout(() => $("groupSearch").focus(), 60);
+}
+
+function paintGroups(q) {
+  const key = q.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const all = allGroups();
+  const list = all.filter((g) => (g.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "")).includes(key));
+  $("sheetHint").textContent = key
+    ? (list.length ? "нашлось " + list.length : "ничего не нашлось")
+    : "всего " + all.length + " " + plural(all.length, "группа", "группы", "групп");
+  if (!list.length) {
+    $("groupList").innerHTML = '<div class="empty-groups">Попробуй «ю 11» или «пкд».</div>';
+    return;
+  }
+  $("groupList").innerHTML = list.map((g) =>
+    '<button type="button" class="grp' + (g === state.group ? " is-on" : "") + '" data-group="' + esc(g) + '">' + esc(g) + "</button>"
+  ).join("");
+}
+
+function pickGroup(g) {
+  state.group = g;
+  localStorage.setItem("chkt.group", g);
+  $("groupValue").textContent = g;
+  $("groupSheet").close();
+  haptic("soft");
+  renderToday(false);
+  if (state.screen === "week") renderWeek(false);
+  if (state.screen === "more") renderMore();
+}
+
+/* ---------- карточка пары ---------- */
+
+function openLesson(dayDate, n, sourceRow) {
+  const day = dayByDate(dayDate);
+  if (!day) return;
+  const lesson = groupLessons(day, state.group).find((l) => l.n === n);
+  if (!lesson) return;
+
+  $("lessonN").textContent = dayDate === isoToday() ? "сегодня · " + n + " пара" : longDate(dayDate) + " · " + n + " пара";
+  const rows = [];
+  rows.push('<p class="lesson__subj">' + esc(lesson.subject) + "</p>");
+  rows.push('<div class="lesson__row"><span>время</span><span>' + esc(lesson.time) + "</span></div>");
+  if (lesson.teacher) rows.push('<div class="lesson__row"><span>преподаватель</span><span>' + esc(lesson.teacher) + "</span></div>");
+  const room = roomOf(lesson);
+  if (room) rows.push('<div class="lesson__row"><span>кабинет</span><span>' + esc(room) + "</span></div>");
+  if (lesson.flags && lesson.flags.length) {
+    const names = { self: "самостоятельная работа", exam: "зачёт", remote: "дистанционно" };
+    rows.push('<div class="lesson__row"><span>формат</span><span>' +
+      esc(lesson.flags.map((f) => names[f] || f).join(", ")) + "</span></div>");
+  }
+
+  if (lesson.teacher && settings.teacher) {
+    const list = [];
+    for (const d of state.data.days) {
+      for (const g of Object.keys(d.groups)) {
+        for (const l of d.groups[g]) {
+          if (l.n > 0 && l.teacher === lesson.teacher && !(d.date === dayDate && g === state.group && l.n === n)) {
+            list.push({ date: d.date, n: l.n, time: l.time, group: g });
+          }
+        }
+      }
+    }
+    if (list.length) {
+      rows.push('<p class="lesson__more">ещё ' + list.length + " с этим преподавателем на неделе</p>");
+      rows.push('<ul class="lesson__teacher">' + list.slice(0, 6).map((x) =>
+        "<li><span>" + esc(DAYS_SHORT[new Date(x.date + "T12:00:00").getDay()]) + ", " +
+        esc(x.group) + ", " + x.n + " п.</span><span>" + esc(x.time) + "</span></li>").join("") + "</ul>");
+    }
+  }
+
+  rows.push('<button type="button" class="lesson__share" id="lessonShare">скинуть другу</button>');
+  $("lessonBody").innerHTML = rows.join("");
+
+  $("lessonShare").addEventListener("click", () => {
+    const u = new URL(location.href);
+    u.search = "?g=" + encodeURIComponent(state.group);
+    u.hash = "";
+    const url = u.toString();
+    const text = lesson.subject + " · " + lesson.n + " пара · " + lesson.time +
+      (room ? " · каб. " + room : "") + " · ЧКТ " + state.group;
+    const t = getTg();
+    if (t && t.shareURL) {
+      t.shareURL(url, text);
+    } else if (navigator.share) {
+      navigator.share({ title: "Расписание ЧКТ", text, url }).catch(() => {});
+    } else if (navigator.clipboard) {
+      navigator.clipboard.writeText(text + "\n" + url).catch(() => {});
+    }
+  });
+
+  openLessonSheet(sourceRow);
+}
+
+/* мягкое открытие шторки: класс живёт только до конца въезда,
+   чтобы повторное открытие снова анимировалось */
+function showSheetSoft(sheet, focusDelay) {
+  sheet.classList.remove("is-in");
+  sheet.showModal();
+  if (focusDelay) setTimeout(() => sheet.focus({ preventScroll: true }), focusDelay);
+  void sheet.offsetWidth;
+  sheet.classList.add("is-in");
+  clearTimeout(sheet.__inTimer);
+  sheet.__inTimer = setTimeout(() => sheet.classList.remove("is-in"), 420);
+}
+
+/* переход строки в шторку: shared-element через View Transitions,
+   иначе — обычный showModal (там шторка въезжает css-анимацией) */
+function openLessonSheet(sourceRow) {
+  const sheet = $("lessonSheet");
+  const wrap = $("lessonWrap") || sheet;
+  const canVT = typeof document.startViewTransition === "function" && sourceRow &&
+    sourceRow.isConnected && settings.motion !== "reduced" &&
+    !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  if (!canVT) {
+    showSheetSoft(sheet, 80);
+    return;
+  }
+
+  const root = document.documentElement;
+  let vt;
+  try {
+    sheet.classList.remove("is-in");
+    sourceRow.style.viewTransitionName = "lesson";
+    root.classList.add("vt-run");
+    vt = document.startViewTransition(() => {
+      sourceRow.style.viewTransitionName = "";
+      sourceRow.style.visibility = "hidden";
+      sheet.showModal();
+      setTimeout(() => sheet.focus({ preventScroll: true }), 80);
+      wrap.style.viewTransitionName = "lesson";
+    });
+  } catch (e) {
+    sourceRow.style.viewTransitionName = "";
+    sourceRow.style.visibility = "";
+    root.classList.remove("vt-run");
+    showSheetSoft(sheet);
+    return;
+  }
+
+  vt.finished.finally(() => {
+    wrap.style.viewTransitionName = "";
+    sourceRow.style.visibility = "";
+    root.classList.remove("vt-run");
+  }).catch(() => {});
+}
+
+function selectDay(date) {
+  if (!date || date === state.weekDate) return;
+  if (!dayByDate(date)) return;
+  state.weekDate = date;
+  renderWeek(true);
+  const chip = $("dayChips").querySelector('[data-date="' + date + '"]');
+  if (chip) {
+    chip.classList.add("flip-in");
+    chip.addEventListener("animationend", () => chip.classList.remove("flip-in"), { once: true });
+  }
+  haptic("select");
+}
+
+function shiftWeekDay(dir) {
+  const d = new Date(state.weekDate + "T12:00:00");
+  d.setDate(d.getDate() + dir);
+  if (d.getDay() === 0 || d.getDay() === 6) return;
+  selectDay(isoOf(d));
+}
+
+/* ---------- экраны ---------- */
+
+function switchScreen(name, silent) {
+  if (!SCREENS.includes(name)) return;
+  const prev = state.screen;
+  const dir = SCREENS.indexOf(name) > SCREENS.indexOf(prev) ? "right" : "left";
+  state.screen = name;
+  document.documentElement.dataset.screen = name;
+
+  for (const id of SCREENS) {
+    const el = $("screen-" + id);
+    if (!el) continue;
+    const on = id === name;
+    el.hidden = !on;
+    if (on) el.dataset.dir = prev === name ? "" : dir;
+  }
+  document.querySelectorAll(".tab").forEach((b) => {
+    const on = b.dataset.screen === name;
+    b.classList.toggle("is-on", on);
+    if (on) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  });
+  $("tabsInk").style.setProperty("--tab", SCREENS.indexOf(name));
+
+  if (name === "today") renderToday(!silent);
+  if (name === "week") renderWeek(!silent);
+  if (name === "calls") renderCalls();
+  if (name === "more") renderMore();
+
+  if (!silent) {
+    const tab = document.querySelector('.tab[data-screen="' + name + '"]');
+    if (tab) {
+      tab.classList.remove("spin");
+      void tab.offsetWidth;
+      tab.classList.add("spin");
+    }
+  }
+  window.scrollTo({ top: 0 });
+  if (!silent) haptic("select");
+}
+
+/* ---------- старт ---------- */
+
+function bind() {
+  $("groupBtn").addEventListener("click", openGroups);
+  $("groupList").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-group]");
+    if (b) pickGroup(b.dataset.group);
+  });
+  $("groupSearch").addEventListener("input", (e) => paintGroups(e.target.value));
+  $("groupForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const first = $("groupList").querySelector("[data-group]");
+    if (first) pickGroup(first.dataset.group);
+  });
+  $("groupClose").addEventListener("click", () => $("groupSheet").close());
+
+  $("dayChips").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-date]");
+    if (!b || b.disabled) return;
+    selectDay(b.dataset.date);
+  });
+
+  const listTarget = (el) => (e) => {
+    if (Date.now() - state.swiped < 400) return;
+    const row = e.target.closest(".pair");
+    if (!row) return;
+    const screen = el.closest(".screen");
+    let date = isoToday();
+    if (screen && screen.dataset.screen === "week") date = state.weekDate;
+    openLesson(date, Number(row.dataset.n), row);
+  };
+  $("todayList").addEventListener("click", listTarget($("todayList")));
+  $("weekList").addEventListener("click", listTarget($("weekList")));
+
+  const listKey = (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const row = e.target.closest(".pair");
+    if (!row) return;
+    e.preventDefault();
+    row.click();
+  };
+  $("todayList").addEventListener("keydown", listKey);
+  $("weekList").addEventListener("keydown", listKey);
+
+  $("lessonClose").addEventListener("click", () => $("lessonSheet").close());
+
+  document.querySelectorAll(".tab").forEach((b) =>
+    b.addEventListener("click", () => switchScreen(b.dataset.screen)));
+
+  let touch = null;
+  $("main").addEventListener("touchstart", (e) => {
+    if (e.touches.length !== 1) { touch = null; return; }
+    touch = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() };
+  }, { passive: true });
+
+  $("main").addEventListener("touchend", (e) => {
+    if (!touch) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - touch.x;
+    const dy = t.clientY - touch.y;
+    const dur = Date.now() - touch.t;
+    touch = null;
+    if (dur > 750) return;
+    if (Math.abs(dx) < 55 || Math.abs(dx) < Math.abs(dy) * 2) return;
+    state.swiped = Date.now();
+    if (state.screen === "week") {
+      shiftWeekDay(dx < 0 ? 1 : -1);
+    } else {
+      const i = SCREENS.indexOf(state.screen) + (dx < 0 ? 1 : -1);
+      if (i >= 0 && i < SCREENS.length) switchScreen(SCREENS[i]);
+    }
+  }, { passive: true });
+
+  $("themePicker").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-theme-pick]");
+    if (!b) return;
+    setSetting("theme", b.dataset.themePick);
+  });
+
+  $("glassPicker").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-glass]");
+    if (!b) return;
+    setSetting("glass", b.dataset.glass);
+  });
+
+  $("motionPicker").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-motion]");
+    if (!b) return;
+    setSetting("motion", b.dataset.motion);
+  });
+
+  $("sizePicker").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-size]");
+    if (!b) return;
+    setSetting("size", b.dataset.size);
+  });
+
+  $("optCompact").addEventListener("change", (e) => setSetting("compact", e.target.checked));
+  $("optTeacher").addEventListener("change", (e) => setSetting("teacher", e.target.checked));
+  $("groupChange").addEventListener("click", openGroups);
+
+  let scrollTimer = 0;
+  window.addEventListener("scroll", () => {
+    document.querySelector(".bar").classList.toggle("is-scrolled", window.scrollY > 4);
+    document.documentElement.classList.add("is-scrolling");
+    clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(() => document.documentElement.classList.remove("is-scrolling"), 160);
+  }, { passive: true });
+
+  window.addEventListener("online", () => { state.offline = false; renderOffline(); });
+  window.addEventListener("offline", () => { state.offline = true; renderOffline(); });
+
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+    if (settings.theme === "auto") applyTheme();
+  });
+}
+
+function showSkeleton() {
+  $("heroSlot").innerHTML = '<div class="sk sk-hero"></div>';
+  $("todayList").innerHTML = Array.from({ length: 4 }, () => '<li class="pair"><div class="pair__time"></div><div class="sk sk-row" style="border:0;background:none"><div class="sk" style="height:16px;width:70%"></div><div class="sk" style="height:11px;width:45%;margin-top:6px"></div></div></li>').join("");
+  $("todayList").hidden = false;
+  $("todayStamp").innerHTML = '<span class="sk sk-line" style="display:block"></span>';
+}
+
+async function start() {
+  applyTheme();
+  window.__onTgScript();
+  bind();
+  showSkeleton();
+
+  let ok = true;
+  try {
+    state.data = await load();
+  } catch (e) {
+    ok = false;
+    $("alertSlot").innerHTML = '<div class="alert"><div><b>Не загрузилось расписание.</b> Проверь связь и открой заново.</div></div>';
+    $("heroSlot").innerHTML = "";
+    $("todayList").hidden = true;
+  }
+  hideSplash();
+  if (!ok) return;
+
+  const groups = allGroups();
+  const saved = localStorage.getItem("chkt.group");
+  const fromUrl = new URLSearchParams(location.search).get("g");
+  if (fromUrl && groups.includes(fromUrl)) state.group = fromUrl;
+  else if (saved && groups.includes(saved)) state.group = saved;
+  else state.group = groups.includes("Ю-11") ? "Ю-11" : groups[0];
+  $("groupValue").textContent = state.group;
+
+  const screenParam = new URLSearchParams(location.search).get("s");
+  state.screen = "today";
+  document.documentElement.dataset.screen = "today";
+  renderToday(true);
+  tickHero();
+  setInterval(tickHero, 1000);
+  if (screenParam && SCREENS.includes(screenParam)) switchScreen(screenParam, true);
+
+  if (!saved && !fromUrl) setTimeout(openGroups, 450);
+
+  setTimeout(hideSplash, 3000);
+
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("sw.js").catch(() => {});
+  }
+
+  setInterval(() => {
+    if (document.hidden) return;
+    if (state.screen === "today") renderToday(false);
+    else if (state.screen === "week") renderWeek(false);
+  }, 30000);
+
+  document.addEventListener("visibilitychange", async () => {
+    if (document.hidden || !state.data) return;
+    const gen = state.data.generatedAt ? new Date(state.data.generatedAt) : null;
+    const old = !gen || Date.now() - gen.getTime() > 6 * 3600 * 1000;
+    if (old) {
+      try {
+        state.data = await load();
+        renderToday(false);
+        if (state.screen === "week") renderWeek(false);
+      } catch (e) {}
+    } else {
+      renderToday(false);
+    }
+  });
+}
+
+function hideSplash() {
+  const s = $("splash");
+  if (!s || s.hidden) return;
+  s.classList.add("is-off");
+  setTimeout(() => { s.hidden = true; }, 500);
+}
+
+start();

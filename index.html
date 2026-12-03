@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Расписание ЧКТ</title>
+<meta name="theme-color" content="#f7f6f3">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231f6b4f'/%3E%3Cpath d='M9 13h14M9 18h14M9 23h9' stroke='%23fff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="fonts.css">
+<link rel="stylesheet" href="app.css">
+<script async src="https://telegram.org/js/telegram-web-app.js" onload="window.__onTgScript&&window.__onTgScript()"></script>
+</head>
+<body>
+
+<div class="bg" aria-hidden="true"><span class="bg__a"></span><span class="bg__b"></span><span class="bg__c"></span><span class="bg__grain"></span></div>
+
+<div class="splash" id="splash">
+  <div class="splash__mark"><span>Ч</span><span>К</span><span>Т</span></div>
+  <span class="splash__bar" aria-hidden="true"></span>
+  <div class="splash__name">расписание</div>
+  <div class="splash__by">сделал @mensorip</div>
+</div>
+
+<div class="app" id="app">
+
+  <header class="bar glass">
+    <button class="group-btn" id="groupBtn" type="button">
+      <span class="group-btn__label">группа</span>
+      <span class="group-btn__value" id="groupValue">—</span>
+      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M7 10l5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <div class="bar__date" id="barDate"></div>
+  </header>
+
+  <main id="main">
+
+    <section class="screen" id="screen-today" data-screen="today">
+      <div id="alertSlot"></div>
+      <div id="heroSlot"></div>
+      <div id="todayNotes"></div>
+      <ol class="pairs" id="todayList"></ol>
+      <p class="stamp" id="todayStamp"></p>
+    </section>
+
+    <section class="screen" id="screen-week" data-screen="week" hidden>
+      <div class="days" id="dayChips"></div>
+      <div class="week-head" id="weekHead"></div>
+      <div id="weekNotes"></div>
+      <ol class="pairs" id="weekList"></ol>
+      <p class="stamp" id="weekStamp"></p>
+    </section>
+
+    <section class="screen" id="screen-calls" data-screen="calls" hidden>
+      <h1 class="h1">Звонки</h1>
+      <div class="calls" id="callsBox"></div>
+      <div class="about">
+        <p>Данные берутся с сайта техникума, раздел «Расписание».</p>
+        <a class="link" href="https://21chkt.ru/raspisanie" target="_blank" rel="noopener">Официальное расписание на 21chkt.ru</a>
+        <p class="tiny">Это неофициальное приложение. Если расписание изменилось, верить сайту и учебной части.</p>
+        <p class="tiny made">сделал <a class="link" href="https://t.me/mensorip" target="_blank" rel="noopener">@mensorip</a></p>
+      </div>
+    </section>
+
+    <section class="screen" id="screen-more" data-screen="more" hidden>
+      <h1 class="h1">Настройки</h1>
+
+      <div class="card">
+        <div class="card__title">Тема</div>
+        <div class="themes" id="themePicker"></div>
+      </div>
+
+      <div class="card">
+        <div class="card__title">Стекло</div>
+        <div class="tiles tiles--3" id="glassPicker">
+          <button type="button" class="tile" data-glass="off">
+            <span class="tile__sw tile__sw--off"></span>
+            <span class="tile__name">Выкл</span>
+          </button>
+          <button type="button" class="tile" data-glass="matte">
+            <span class="tile__sw tile__sw--matte"></span>
+            <span class="tile__name">Матовое</span>
+          </button>
+          <button type="button" class="tile" data-glass="liquid">
+            <span class="tile__sw tile__sw--liquid"></span>
+            <span class="tile__name">Жидкое</span>
+          </button>
+        </div>
+        <p class="hint" id="glassHint"></p>
+      </div>
+
+      <div class="card">
+        <div class="card__title">Вид</div>
+        <div class="sett">
+          <span class="sett__label">Движение</span>
+          <div class="tiles tiles--2 tiles--mini" id="motionPicker">
+            <button type="button" class="tile" data-motion="full">Обычное</button>
+            <button type="button" class="tile" data-motion="reduced">Меньше</button>
+          </div>
+        </div>
+        <div class="sett">
+          <span class="sett__label">Размер текста</span>
+          <div class="tiles tiles--2 tiles--mini" id="sizePicker">
+            <button type="button" class="tile" data-size="normal">Обычный</button>
+            <button type="button" class="tile" data-size="compact">Компактный</button>
+          </div>
+        </div>
+        <label class="sett sett--switch">
+          <span class="sett__label">Скрывать прошедшие пары</span>
+          <input type="checkbox" id="optCompact">
+          <span class="switch" aria-hidden="true"></span>
+        </label>
+        <label class="sett sett--switch">
+          <span class="sett__label">Показывать преподавателя</span>
+          <input type="checkbox" id="optTeacher">
+          <span class="switch" aria-hidden="true"></span>
+        </label>
+      </div>
+
+      <div class="card">
+        <div class="card__title">Группа</div>
+        <button type="button" class="row-btn" id="groupChange">
+          <span id="groupCurrent">—</span>
+          <span class="row-btn__act">сменить</span>
+        </button>
+      </div>
+
+      <div class="card card--about">
+        <div class="card__title">О приложении</div>
+        <p>Расписание Чебоксарского кооперативного техникума. Данные берутся с официального сайта и собираются из тех же файлов, что выкладывает учебная часть.</p>
+        <p class="tiny" id="dataStamp"></p>
+        <a class="link" href="https://t.me/mensorip" target="_blank" rel="noopener">написать мне · @mensorip</a>
+        <p class="tiny">Неофициальное приложение. При расхождении верить сайту и учебной части.</p>
+        <p class="tiny tiny--ver" id="appVer">версия 1.0</p>
+      </div>
+    </section>
+
+  </main>
+
+  <nav class="tabs glass" id="tabs">
+    <span class="tabs__ink" id="tabsInk" aria-hidden="true"></span>
+    <button type="button" data-screen="today" class="tab is-on">
+      <span class="tab__ico"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M3.5 10h17M8 3.5v3M16 3.5v3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+      <span>Сегодня</span>
+    </button>
+    <button type="button" data-screen="week" class="tab">
+      <span class="tab__ico"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h9" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+      <span>Неделя</span>
+    </button>
+    <button type="button" data-screen="calls" class="tab">
+      <span class="tab__ico"><svg class="tab__clock" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.7"/><g class="hands"><path d="M12 7.5V12l3 2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></g></svg></span>
+      <span>Звонки</span>
+    </button>
+    <button type="button" data-screen="more" class="tab">
+      <span class="tab__ico"><svg class="gear" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+      <span>Настройки</span>
+    </button>
+  </nav>
+
+  <div class="offline" id="offline" hidden>офлайн · данные с последнего обновления</div>
+
+  <dialog class="sheet" id="groupSheet">
+    <form class="sheet__top" id="groupForm">
+      <label class="search">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M16 16l4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <input id="groupSearch" type="search" placeholder="Найди свою группу" aria-label="Поиск группы" autocomplete="off" spellcheck="false" enterkeyhint="search">
+      </label>
+      <button class="close" type="button" id="groupClose" aria-label="Закрыть">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+      </button>
+    </form>
+    <div class="sheet__hint" id="sheetHint"></div>
+    <div class="groups" id="groupList"></div>
+  </dialog>
+
+  <dialog class="sheet sheet--lesson" id="lessonSheet" tabindex="-1" aria-labelledby="lessonN">
+    <div class="lesson-wrap" id="lessonWrap">
+      <div class="sheet__top">
+        <div class="lesson-n" id="lessonN"></div>
+        <button class="close" type="button" id="lessonClose" aria-label="Закрыть">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+      <div class="lesson" id="lessonBody"></div>
+    </div>
+  </dialog>
+
+</div>
+<script src="app.js"></script>
+</body>
+</html>

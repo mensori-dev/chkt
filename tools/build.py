@@ -1,0 +1,131 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""Сборка расписания ЧКТ: скачать PDF с сайта, разобрать, проверить, записать schedule.json.
+
+Запуск:
+  py tools/build.py            # скачать и собрать
+  py tools/build.py --local    # не скачивать, брать PDF из data/
+  py tools/build.py --check    # ничего не писать, только проверить и показать итог
+"""
+import os
+import sys
+import json
+import urllib.request
+from datetime import datetime, timezone, timedelta
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+from parser import parse_file, FILES, BELLS, WEEKDAYS  # noqa: E402
+
+BASE = "https://21chkt.ru/sites/default/files/files/Zamena/"
+DATA = os.path.join(ROOT, "data")
+OUT = os.path.join(ROOT, "schedule.json")
+MIN_GROUPS = 15
+MIN_LESSONS = 80
+
+
+def fetch(stem, path):
+    url = BASE + stem + ".pdf"
+    req = urllib.request.Request(url, headers={"User-Agent": "chkt-schedule/1.0"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        body = r.read()
+        modified = r.headers.get("Last-Modified")
+    with open(path, "wb") as f:
+        f.write(body)
+    return modified
+
+
+def count_lessons(day):
+    return sum(len(v) for v in day["groups"].values())
+
+
+def check_day(day):
+    """Возвращает причину отказа или None, если день выглядит нормально."""
+    if len(day["groups"]) < MIN_GROUPS:
+        return "групп %d, меньше порога %d" % (len(day["groups"]), MIN_GROUPS)
+    total = count_lessons(day)
+    if total < MIN_LESSONS:
+        return "пар %d, меньше порога %d" % (total, MIN_LESSONS)
+    for group, lessons in day["groups"].items():
+        for les in lessons:
+            if not les["subject"]:
+                return "у пары %s/%s пустой предмет" % (group, les["n"])
+            if les["n"] > 0 and not les.get("time"):
+                return "у пары %s/%s нет времени" % (group, les["n"])
+    return None
+
+
+def main(argv):
+    local = "--local" in argv
+    check_only = "--check" in argv
+    os.makedirs(DATA, exist_ok=True)
+
+    days = []
+    for stem in FILES:
+        path = os.path.join(DATA, stem + ".pdf")
+        if not local:
+            try:
+                fetch(stem, path)
+            except Exception as e:
+                print("%s: не скачался (%s)" % (stem, e))
+                if not os.path.isfile(path):
+                    continue
+        if not os.path.isfile(path):
+            print("%s: файла нет, пропускаю" % stem)
+            continue
+
+        day, err = parse_file(path)
+        if err:
+            print("%s: %s, пропускаю" % (stem, err))
+            continue
+        bad = check_day(day)
+        if bad:
+            print("%s: %s, НЕ публикую" % (stem, bad))
+            continue
+        print("%s: %s, групп %d, пар %d" % (stem, day["date"], len(day["groups"]), count_lessons(day)))
+        days.append(day)
+
+    if len(days) < 2:
+        print("годных дней меньше двух, сборка отменена")
+        return 1
+
+    # один и тот же день не должен приехать дважды: оставляем более свежий файл
+    by_date = {}
+    for day in days:
+        old = by_date.get(day["date"])
+        if old is None or day["modified"] > old["modified"]:
+            by_date[day["date"]] = day
+    days = [by_date[d] for d in sorted(by_date)]
+
+    # защита от резкого обеднения: в тот же день пар не может стать вдвое меньше
+    if os.path.isfile(OUT):
+        try:
+            old = json.load(open(OUT, encoding="utf-8"))
+        except Exception:
+            old = {"days": []}
+        old_by_date = {d["date"]: count_lessons(d) for d in old.get("days", [])}
+        for day in days:
+            was = old_by_date.get(day["date"])
+            now = count_lessons(day)
+            if was and now < was * 0.8:
+                print("%s: было %d пар, стало %d — публикацию отменяю" % (day["date"], was, now))
+                return 1
+
+    result = {
+        "generatedAt": datetime.now(timezone(timedelta(hours=3))).isoformat(timespec="seconds"),
+        "source": "https://21chkt.ru/raspisanie",
+        "calls": {"A": BELLS["A"], "B": BELLS["B"]},
+        "days": days,
+    }
+    if check_only:
+        print("проверка ок, дней %d, пар %d" % (len(days), sum(count_lessons(d) for d in days)))
+        return 0
+    with open(OUT, "w", encoding="utf-8") as f:
+        json.dump(result, f, ensure_ascii=False, indent=1)
+    print("записано %s: дней %d, пар %d" % (OUT, len(days), sum(count_lessons(d) for d in days)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
