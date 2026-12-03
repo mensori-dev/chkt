@@ -11,20 +11,22 @@ jobs:
         env:
           TOKEN: ${{ secrets.BOT_TOKEN }}
         run: |
-          set -euo pipefail
           api="https://api.telegram.org/bot${TOKEN}"
+          call() {
+            curl -sS --retry 6 --retry-all-errors --retry-delay 3 \
+              --connect-timeout 20 --max-time 60 "$@" || echo "REQUEST FAILED"
+            echo
+          }
           echo "getMe:"
-          curl -sS "$api/getMe"
-          echo
-          curl -sS -X POST "$api/setMyName" --data-urlencode "name=Расписание ЧКТ"
-          echo
-          curl -sS -X POST "$api/setMyShortDescription" --data-urlencode "short_description=Пары Чебоксарского кооперативного техникума на сегодня и неделю."
-          echo
-          curl -sS -X POST "$api/setMyDescription" --data-urlencode "description=Расписание занятий ЧКТ без PDF. Выбери группу один раз: покажем, что идёт сейчас, сколько осталось, что дальше и вся неделя. Данные с официального сайта техникума."
-          echo
-          curl -sS -X POST "$api/setChatMenuButton" -H "Content-Type: application/json" \
+          call "$api/getMe"
+          echo "menu:"
+          call -X POST "$api/setChatMenuButton" -H "Content-Type: application/json" \
             -d '{"menu_button":{"type":"web_app","text":"Расписание","web_app":{"url":"https://mensori-dev.github.io/chkt/"}}}'
-          echo
+          echo "name:"
+          call -X POST "$api/setMyName" --data-urlencode "name=Расписание ЧКТ"
+          echo "short:"
+          call -X POST "$api/setMyShortDescription" --data-urlencode "short_description=Пары Чебоксарского кооперативного техникума на сегодня и неделю."
+          echo "description:"
+          call -X POST "$api/setMyDescription" --data-urlencode "description=Расписание занятий ЧКТ без PDF. Выбери группу один раз: покажем, что идёт сейчас, сколько осталось, что дальше и вся неделя. Данные с официального сайта техникума."
           echo "menu check:"
-          curl -sS "$api/getChatMenuButton"
-          echo
+          call "$api/getChatMenuButton"
