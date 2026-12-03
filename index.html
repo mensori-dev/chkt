@@ -32,9 +32,9 @@
     <div class="bar__date" id="barDate"></div>
   </header>
 
-  <main id="main">
+  <main class="pager" id="main">
 
-    <section class="screen" id="screen-today" data-screen="today">
+    <section class="page" id="screen-today" data-screen="today" aria-label="Сегодня">
       <div id="alertSlot"></div>
       <div id="heroSlot"></div>
       <div id="todayNotes"></div>
@@ -42,7 +42,7 @@
       <p class="stamp" id="todayStamp"></p>
     </section>
 
-    <section class="screen" id="screen-week" data-screen="week" hidden>
+    <section class="page" id="screen-week" data-screen="week" aria-label="Неделя">
       <div class="days" id="dayChips"></div>
       <div class="week-head" id="weekHead"></div>
       <div id="weekNotes"></div>
@@ -50,7 +50,7 @@
       <p class="stamp" id="weekStamp"></p>
     </section>
 
-    <section class="screen" id="screen-calls" data-screen="calls" hidden>
+    <section class="page" id="screen-calls" data-screen="calls" aria-label="Звонки">
       <h1 class="h1">Звонки</h1>
       <div class="calls" id="callsBox"></div>
       <div class="about">
@@ -61,7 +61,7 @@
       </div>
     </section>
 
-    <section class="screen" id="screen-more" data-screen="more" hidden>
+    <section class="page" id="screen-more" data-screen="more" aria-label="Настройки">
       <h1 class="h1">Настройки</h1>
 
       <div class="card">

@@ -21,7 +21,6 @@ const state = {
   screen: "today",
   weekDate: null,
   offline: false,
-  swiped: 0,
 };
 
 const defaults = {
@@ -122,9 +121,9 @@ function setSetting(key, value) {
   saveSettings();
   applyTheme();
   haptic("soft");
-  if (state.screen === "today") renderToday(false);
-  if (state.screen === "week") renderWeek(false);
-  if (state.screen === "more") renderMore();
+  renderToday(false);
+  renderWeek(false);
+  renderMore();
 }
 
 /* ---------- данные ---------- */
@@ -308,7 +307,7 @@ function heroFor(day, group) {
     const startS = cur.r.start * 60;
     const endS = cur.r.end * 60;
     const totalS = endS - startS;
-    const pct = Math.max(1.5, Math.min(100, ((nowSec() - startS) / totalS) * 100)).toFixed(3);
+    const pct = Math.max(0.015, Math.min(1, (nowSec() - startS) / totalS)).toFixed(4);
     return '<div class="hero hero--live" id="heroLive" data-start-s="' + startS + '" data-end-s="' + endS + '">' +
       '<div class="hero__label"><i></i>сейчас идёт</div>' +
       '<div class="hero__n">' + cur.l.n + " пара · " + esc(cur.l.time) + "</div>" +
@@ -316,7 +315,7 @@ function heroFor(day, group) {
       '<div class="hero__meta">' + esc(metaOf(cur.l)) + "</div>" +
       '<div class="hero__time"><span>' + esc(cur.l.time) + "</span>" +
       '<span class="hero__left">осталось ' + mmss(endS - nowSec()) + "</span></div>" +
-      '<div class="hero__bar"><i style="width:' + pct + '%"></i></div></div>';
+      '<div class="hero__bar"><i style="transform:scaleX(' + pct + ')"></i></div></div>';
   }
 
   if (isToday && next) {
@@ -365,11 +364,11 @@ function tickHero() {
       return;
     }
     const totalS = endS - startS;
-    const pct = Math.max(1.5, Math.min(100, ((sec - startS) / totalS) * 100)).toFixed(3);
+    const pct = Math.max(0.015, Math.min(1, (sec - startS) / totalS)).toFixed(4);
     const left = live.querySelector(".hero__left");
     if (left) left.textContent = "осталось " + mmss(leftS);
     const bar = live.querySelector(".hero__bar i");
-    if (bar) bar.style.width = pct + "%";
+    if (bar) bar.style.transform = "scaleX(" + pct + ")";
   }
 
   if (next) {
@@ -590,7 +589,7 @@ function renderMore() {
 
   $("glassHint").textContent = lowEnd()
     ? "Телефон слабоват для размытия: если начнёт тормозить, верни «Выкл»."
-    : "Размывает только шапку, карточку и меню. Список остаётся чётким.";
+    : "Размывает шапку и меню, а под шторками мылится фон. Список остаётся чётким.";
 
   if (state.data && state.data.generatedAt) {
     const g = new Date(state.data.generatedAt);
@@ -633,8 +632,8 @@ function pickGroup(g) {
   $("groupSheet").close();
   haptic("soft");
   renderToday(false);
-  if (state.screen === "week") renderWeek(false);
-  if (state.screen === "more") renderMore();
+  renderWeek(false);
+  renderMore();
 }
 
 /* ---------- карточка пары ---------- */
@@ -718,7 +717,7 @@ function openLessonSheet(sourceRow) {
   const sheet = $("lessonSheet");
   const wrap = $("lessonWrap") || sheet;
   const canVT = typeof document.startViewTransition === "function" && sourceRow &&
-    sourceRow.isConnected && settings.motion !== "reduced" &&
+    sourceRow.isConnected && !document.hidden && settings.motion !== "reduced" &&
     !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   if (!canVT) {
@@ -747,6 +746,8 @@ function openLessonSheet(sourceRow) {
     return;
   }
 
+  vt.ready.catch(() => {});
+  vt.updateCallbackDone.catch(() => {});
   vt.finished.finally(() => {
     wrap.style.viewTransitionName = "";
     sourceRow.style.visibility = "";
@@ -767,52 +768,93 @@ function selectDay(date) {
   haptic("select");
 }
 
-function shiftWeekDay(dir) {
-  const d = new Date(state.weekDate + "T12:00:00");
-  d.setDate(d.getDate() + dir);
-  if (d.getDay() === 0 || d.getDay() === 6) return;
-  selectDay(isoOf(d));
-}
-
 /* ---------- экраны ---------- */
 
-function switchScreen(name, silent) {
-  if (!SCREENS.includes(name)) return;
-  const prev = state.screen;
-  const dir = SCREENS.indexOf(name) > SCREENS.indexOf(prev) ? "right" : "left";
+let pagerProgrammatic = false;
+let pagerTouching = false;
+let pagerRaf = 0;
+let pagerSettleTimer = 0;
+let pagerLanded = 0;
+
+function pagerIndex() {
+  const main = $("main");
+  const w = main.clientWidth || 1;
+  return Math.max(0, Math.min(SCREENS.length - 1, Math.round(main.scrollLeft / w)));
+}
+
+function syncBar(page) {
+  const bar = document.querySelector(".bar");
+  if (bar && page) bar.classList.toggle("is-scrolled", page.scrollTop > 4);
+}
+
+function setActive(index) {
+  const name = SCREENS[index];
+  if (!name) return;
   state.screen = name;
   document.documentElement.dataset.screen = name;
-
-  for (const id of SCREENS) {
-    const el = $("screen-" + id);
-    if (!el) continue;
-    const on = id === name;
-    el.hidden = !on;
-    if (on) el.dataset.dir = prev === name ? "" : dir;
-  }
   document.querySelectorAll(".tab").forEach((b) => {
     const on = b.dataset.screen === name;
     b.classList.toggle("is-on", on);
     if (on) b.setAttribute("aria-current", "page");
     else b.removeAttribute("aria-current");
   });
-  $("tabsInk").style.setProperty("--tab", SCREENS.indexOf(name));
+  $("tabsInk").style.setProperty("--tab", index);
+  SCREENS.forEach((id, i) => {
+    const page = $("screen-" + id);
+    if (page) page.inert = i !== index;
+  });
+  syncBar($("screen-" + name));
+}
 
-  if (name === "today") renderToday(!silent);
-  if (name === "week") renderWeek(!silent);
-  if (name === "calls") renderCalls();
-  if (name === "more") renderMore();
+function landInk() {
+  const idx = pagerIndex();
+  if (idx === pagerLanded) return;
+  pagerLanded = idx;
+  haptic("select");
+  const ink = $("tabsInk");
+  ink.classList.remove("ink-land");
+  void ink.offsetWidth;
+  ink.classList.add("ink-land");
+  ink.addEventListener("animationend", () => ink.classList.remove("ink-land"), { once: true });
+}
 
-  if (!silent) {
-    const tab = document.querySelector('.tab[data-screen="' + name + '"]');
-    if (tab) {
-      tab.classList.remove("spin");
-      void tab.offsetWidth;
-      tab.classList.add("spin");
-    }
+function pagerSettle() {
+  if (pagerTouching) return;
+  pagerProgrammatic = false;
+  setActive(pagerIndex());
+  landInk();
+}
+
+function goTo(name) {
+  const idx = SCREENS.indexOf(name);
+  if (idx < 0) return;
+  const main = $("main");
+  const reduced = settings.motion === "reduced" ||
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (idx === state.screen) {
+    const page = $("screen-" + name);
+    if (page) page.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
+    return;
   }
-  window.scrollTo({ top: 0 });
-  if (!silent) haptic("select");
+  if (reduced) {
+    main.scrollTo({ left: idx * main.clientWidth, behavior: "auto" });
+    pagerProgrammatic = false;
+    setActive(idx);
+    landInk();
+    return;
+  }
+  pagerProgrammatic = true;
+  setActive(idx);
+  main.scrollTo({ left: idx * main.clientWidth, behavior: "smooth" });
+}
+
+function goToInitial(name) {
+  const idx = SCREENS.indexOf(name);
+  if (idx <= 0) { setActive(0); return; }
+  const main = $("main");
+  main.scrollTo({ left: idx * main.clientWidth, behavior: "auto" });
+  setActive(idx);
+  pagerLanded = idx;
 }
 
 /* ---------- старт ---------- */
@@ -837,17 +879,18 @@ function bind() {
     selectDay(b.dataset.date);
   });
 
-  const listTarget = (el) => (e) => {
-    if (Date.now() - state.swiped < 400) return;
+  const listTarget = (week) => (e) => {
     const row = e.target.closest(".pair");
     if (!row) return;
-    const screen = el.closest(".screen");
-    let date = isoToday();
-    if (screen && screen.dataset.screen === "week") date = state.weekDate;
+    const date = week ? state.weekDate : isoToday();
+    row.classList.remove("tap");
+    void row.offsetWidth;
+    row.classList.add("tap");
+    row.addEventListener("animationend", () => row.classList.remove("tap"), { once: true });
     openLesson(date, Number(row.dataset.n), row);
   };
-  $("todayList").addEventListener("click", listTarget($("todayList")));
-  $("weekList").addEventListener("click", listTarget($("weekList")));
+  $("todayList").addEventListener("click", listTarget(false));
+  $("weekList").addEventListener("click", listTarget(true));
 
   const listKey = (e) => {
     if (e.key !== "Enter" && e.key !== " ") return;
@@ -862,31 +905,44 @@ function bind() {
   $("lessonClose").addEventListener("click", () => $("lessonSheet").close());
 
   document.querySelectorAll(".tab").forEach((b) =>
-    b.addEventListener("click", () => switchScreen(b.dataset.screen)));
+    b.addEventListener("click", () => {
+      b.classList.remove("spin");
+      void b.offsetWidth;
+      b.classList.add("spin");
+      b.addEventListener("animationend", () => b.classList.remove("spin"), { once: true });
+      goTo(b.dataset.screen);
+    }));
 
-  let touch = null;
-  $("main").addEventListener("touchstart", (e) => {
-    if (e.touches.length !== 1) { touch = null; return; }
-    touch = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() };
-  }, { passive: true });
+  const main = $("main");
 
-  $("main").addEventListener("touchend", (e) => {
-    if (!touch) return;
-    const t = e.changedTouches[0];
-    const dx = t.clientX - touch.x;
-    const dy = t.clientY - touch.y;
-    const dur = Date.now() - touch.t;
-    touch = null;
-    if (dur > 750) return;
-    if (Math.abs(dx) < 55 || Math.abs(dx) < Math.abs(dy) * 2) return;
-    state.swiped = Date.now();
-    if (state.screen === "week") {
-      shiftWeekDay(dx < 0 ? 1 : -1);
-    } else {
-      const i = SCREENS.indexOf(state.screen) + (dx < 0 ? 1 : -1);
-      if (i >= 0 && i < SCREENS.length) switchScreen(SCREENS[i]);
+  main.addEventListener("scroll", () => {
+    if (!pagerRaf) {
+      pagerRaf = requestAnimationFrame(() => {
+        pagerRaf = 0;
+        if (!pagerProgrammatic) {
+          const idx = pagerIndex();
+          if (SCREENS[idx] !== state.screen) setActive(idx);
+        }
+      });
     }
+    clearTimeout(pagerSettleTimer);
+    pagerSettleTimer = setTimeout(pagerSettle, 130);
   }, { passive: true });
+
+  main.addEventListener("pointerdown", () => { pagerTouching = true; }, { passive: true });
+  const pagerRelease = () => {
+    if (!pagerTouching) return;
+    pagerTouching = false;
+    clearTimeout(pagerSettleTimer);
+    pagerSettleTimer = setTimeout(pagerSettle, 130);
+  };
+  main.addEventListener("pointerup", pagerRelease, { passive: true });
+  main.addEventListener("pointercancel", pagerRelease, { passive: true });
+
+  window.addEventListener("resize", () => {
+    const w = main.clientWidth || 1;
+    main.scrollTo({ left: SCREENS.indexOf(state.screen) * w, behavior: "auto" });
+  });
 
   $("themePicker").addEventListener("click", (e) => {
     const b = e.target.closest("[data-theme-pick]");
@@ -916,13 +972,11 @@ function bind() {
   $("optTeacher").addEventListener("change", (e) => setSetting("teacher", e.target.checked));
   $("groupChange").addEventListener("click", openGroups);
 
-  let scrollTimer = 0;
-  window.addEventListener("scroll", () => {
-    document.querySelector(".bar").classList.toggle("is-scrolled", window.scrollY > 4);
-    document.documentElement.classList.add("is-scrolling");
-    clearTimeout(scrollTimer);
-    scrollTimer = setTimeout(() => document.documentElement.classList.remove("is-scrolling"), 160);
-  }, { passive: true });
+  document.querySelectorAll(".page").forEach((p) => {
+    p.addEventListener("scroll", () => {
+      if (p.id === "screen-" + state.screen) syncBar(p);
+    }, { passive: true });
+  });
 
   window.addEventListener("online", () => { state.offline = false; renderOffline(); });
   window.addEventListener("offline", () => { state.offline = true; renderOffline(); });
@@ -967,24 +1021,33 @@ async function start() {
 
   const screenParam = new URLSearchParams(location.search).get("s");
   state.screen = "today";
-  document.documentElement.dataset.screen = "today";
   renderToday(true);
+  renderWeek(false);
+  renderCalls();
+  renderMore();
   tickHero();
   setInterval(tickHero, 1000);
-  if (screenParam && SCREENS.includes(screenParam)) switchScreen(screenParam, true);
+  goToInitial(screenParam && SCREENS.includes(screenParam) ? screenParam : "today");
 
   if (!saved && !fromUrl) setTimeout(openGroups, 450);
 
   setTimeout(hideSplash, 3000);
 
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("sw.js").catch(() => {});
+    const preview = location.hostname === "localhost" || location.hostname === "127.0.0.1" ||
+      location.hostname.endsWith("trycloudflare.com");
+    if (preview) {
+      navigator.serviceWorker.getRegistrations()
+        .then((rs) => rs.forEach((r) => r.unregister())).catch(() => {});
+    } else {
+      navigator.serviceWorker.register("sw.js").catch(() => {});
+    }
   }
 
   setInterval(() => {
     if (document.hidden) return;
-    if (state.screen === "today") renderToday(false);
-    else if (state.screen === "week") renderWeek(false);
+    renderToday(false);
+    renderWeek(false);
   }, 30000);
 
   document.addEventListener("visibilitychange", async () => {
@@ -995,10 +1058,11 @@ async function start() {
       try {
         state.data = await load();
         renderToday(false);
-        if (state.screen === "week") renderWeek(false);
+        renderWeek(false);
       } catch (e) {}
     } else {
       renderToday(false);
+      renderWeek(false);
     }
   });
 }
