@@ -51,5 +51,6 @@ jobs:
           echo "worker: $URL"
 
           echo "setup:"
-          curl -sS --retry 5 --retry-all-errors --retry-delay 2 --max-time 90 "$URL/setup?key=$HOOK_SECRET"
+          curl -sS --retry 2 --retry-all-errors --retry-delay 2 --max-time 30 "$URL/setup?key=$HOOK_SECRET" \
+            || echo "note: runner cannot reach workers.dev, setup call skipped"
           echo
