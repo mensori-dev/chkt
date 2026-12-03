@@ -15,7 +15,7 @@ async function tg(env, method, body) {
   return r.json();
 }
 
-async function setup(env) {
+async function setup(env, origin) {
   const out = {};
   out.name = await tg(env, "setMyName", { name: "Расписание ЧКТ" });
   out.short = await tg(env, "setMyShortDescription", {
@@ -31,6 +31,12 @@ async function setup(env) {
   out.menu = await tg(env, "setChatMenuButton", {
     menu_button: { type: "web_app", text: "Расписание", web_app: { url: APP_URL } },
   });
+  out.webhook = await tg(env, "setWebhook", {
+    url: origin + "/",
+    secret_token: env.WEBHOOK_SECRET,
+    allowed_updates: ["message"],
+  });
+  out.webhookInfo = await tg(env, "getWebhookInfo", {});
   try {
     const img = await fetch(`${APP_URL}avatar.jpg?t=${Date.now()}`);
     if (img.ok) {
@@ -56,7 +62,7 @@ export default {
       if (url.searchParams.get("key") !== env.WEBHOOK_SECRET) {
         return new Response("forbidden", { status: 403 });
       }
-      return new Response(JSON.stringify(await setup(env)), {
+      return new Response(JSON.stringify(await setup(env, url.origin)), {
         headers: { "content-type": "application/json" },
       });
     }
