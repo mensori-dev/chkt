@@ -606,7 +606,6 @@ function openGroups() {
   $("groupSearch").value = "";
   paintGroups("");
   showSheetSoft($("groupSheet"));
-  setTimeout(() => $("groupSearch").focus(), 60);
 }
 
 function paintGroups(q) {
@@ -704,6 +703,7 @@ function openLesson(dayDate, n, sourceRow) {
 function showSheetSoft(sheet, focusDelay) {
   sheet.classList.remove("is-in");
   sheet.showModal();
+  sheet.focus({ preventScroll: true });
   if (focusDelay) setTimeout(() => sheet.focus({ preventScroll: true }), focusDelay);
   void sheet.offsetWidth;
   sheet.classList.add("is-in");
