@@ -117,9 +117,8 @@ async function meta(env, key) {
 
 function welcomeText() {
   return "Расписание ЧКТ\n\n" +
-    "Группа выбирается один раз. Дальше приложение показывает, что идёт сейчас, сколько осталось и вся неделя.\n\n" +
-    "Можно включить напоминания: за 15 минут до пары и сводку утром в 7:30.\n\n" +
-    "Команды: /group Ю-11, /notify, /stop";
+    "Выбери группу, и покажу, что идёт сейчас, сколько осталось и что дальше. Расписание открывается кнопкой, данные с сайта техникума.\n\n" +
+    "Напоминание придёт за 15 минут до пары, а утром в 7:30 — сводка на день. Каждое можно выключить.";
 }
 
 function settingsText(u) {
@@ -127,22 +126,41 @@ function settingsText(u) {
   return "Настройки\n\n" +
     "Группа: " + g + "\n" +
     "Напоминания за 15 минут: " + (u && u.remind ? "вкл" : "выкл") + "\n" +
-    "Сводка в 7:30: " + (u && u.digest ? "вкл" : "выкл") + "\n\n" +
-    "Сменить группу: /group Ю-11\n" +
-    "Выключить всё: /stop";
+    "Сводка в 7:30: " + (u && u.digest ? "вкл" : "выкл");
 }
 
 function settingsKb(u) {
   const g = u && u.grp ? u.grp : "не выбрана";
   return {
     inline_keyboard: [
-      [{ text: "Группа: " + g, callback_data: "grp" }, { text: "Открыть расписание", web_app: { url: APP_URL } }],
+      [{ text: "Открыть расписание", web_app: { url: APP_URL } }],
+      [{ text: "Группа: " + g, callback_data: "gp" }],
       [
         { text: "Напоминания: " + (u && u.remind ? "вкл" : "выкл"), callback_data: "remind" },
         { text: "Сводка: " + (u && u.digest ? "вкл" : "выкл"), callback_data: "digest" },
       ],
     ],
   };
+}
+
+async function pickerKb(env, prefix) {
+  const groups = groupsOf(await getSchedule());
+  if (!prefix) {
+    const prefixes = [...new Set(groups.map((g) => String(g).split("-")[0]))]
+      .sort((a, b) => a.localeCompare(b, "ru"));
+    const rows = [];
+    for (let i = 0; i < prefixes.length; i += 4) {
+      rows.push(prefixes.slice(i, i + 4).map((p) => ({ text: p, callback_data: "g:" + p })));
+    }
+    return { text: "Выбери направление:", kb: { inline_keyboard: rows } };
+  }
+  const list = groups.filter((g) => String(g).startsWith(prefix + "-")).sort((a, b) => a.localeCompare(b, "ru"));
+  const rows = [];
+  for (let i = 0; i < list.length; i += 3) {
+    rows.push(list.slice(i, i + 3).map((g) => ({ text: g, callback_data: "s:" + g })));
+  }
+  rows.push([{ text: "Назад", callback_data: "gp" }]);
+  return { text: "Группа " + prefix + ", выбери свою:", kb: { inline_keyboard: rows } };
 }
 
 function digestText(date, lessons, day) {
@@ -167,13 +185,14 @@ async function onMessage(env, msg) {
   if (cmd === "/group") {
     const want = text.replace(/^\/group(@\w+)?\s*/i, "").trim();
     if (!want) {
-      await say(env, chatId, "Напиши группу так: /group Ю-11", appButton());
+      const p = await pickerKb(env, null);
+      await say(env, chatId, p.text, p.kb);
       return;
     }
     const sched = await getSchedule();
     const found = groupsOf(sched).find((g) => normGroup(g) === normGroup(want));
     if (!found) {
-      await say(env, chatId, "Не нашёл группу «" + want + "». Напиши как в приложении, например /group Ю-11", appButton());
+      await say(env, chatId, "Не нашёл группу «" + want + "». Выбери кнопкой:", (await pickerKb(env, null)).kb);
       return;
     }
     await env.DB.prepare("UPDATE users SET grp = ? WHERE chat_id = ?").bind(found, chatId).run();
@@ -189,7 +208,8 @@ async function onMessage(env, msg) {
 
   if (cmd === "/stop") {
     await env.DB.prepare("UPDATE users SET remind = 0, digest = 0 WHERE chat_id = ?").bind(chatId).run();
-    await say(env, chatId, "Уведомления выключены. Включить обратно: /notify", appButton());
+    const u = await getUser(env, chatId);
+    await say(env, chatId, "Уведомления выключены. Включить обратно можно в настройках.", settingsKb(u));
     return;
   }
 
@@ -197,17 +217,21 @@ async function onMessage(env, msg) {
     await env.DB.prepare("DELETE FROM users WHERE chat_id = ?").bind(chatId).run();
     await env.DB.prepare("DELETE FROM digest_sent WHERE chat_id = ?").bind(chatId).run();
     await env.DB.prepare("DELETE FROM reminded WHERE chat_id = ?").bind(chatId).run();
-    await say(env, chatId, "Удалил твои данные. Если захочешь снова, нажми /start.");
+    await say(env, chatId, "Удалил твои данные. Если захочешь снова, нажми Start.");
     return;
   }
 
-  const kb = {
-    inline_keyboard: [[
-      { text: "Открыть расписание", web_app: { url: APP_URL } },
-      { text: "Уведомления", callback_data: "menu" },
-    ]],
-  };
-  await say(env, chatId, welcomeText(), kb);
+  const u = await getUser(env, chatId);
+  if (u && u.grp) {
+    await say(env, chatId, settingsText(u), settingsKb(u));
+  } else {
+    await say(env, chatId, welcomeText(), {
+      inline_keyboard: [[
+        { text: "Выбрать группу", callback_data: "gp" },
+        { text: "Открыть расписание", web_app: { url: APP_URL } },
+      ]],
+    });
+  }
 }
 
 async function onCallback(env, cb) {
@@ -217,8 +241,22 @@ async function onCallback(env, cb) {
   await touch(env, chatId);
   const data = cb.data || "";
 
-  if (data === "grp") {
-    await say(env, chatId, "Напиши группу сообщением, например: /group Ю-11");
+  if (data === "gp" || data.startsWith("g:") || data.startsWith("s:")) {
+    if (data.startsWith("s:")) {
+      const want = data.slice(2);
+      const found = groupsOf(await getSchedule()).find((g) => g === want);
+      if (!found) {
+        const p = await pickerKb(env, null);
+        await say(env, chatId, "Такой группы в расписании нет. Выбери заново:", p.kb);
+        return;
+      }
+      await env.DB.prepare("UPDATE users SET grp = ? WHERE chat_id = ?").bind(found, chatId).run();
+      const fresh = await getUser(env, chatId);
+      await say(env, chatId, settingsText(fresh), settingsKb(fresh));
+      return;
+    }
+    const p = await pickerKb(env, data === "gp" ? null : data.slice(2));
+    await say(env, chatId, p.text, p.kb);
     return;
   }
 
@@ -232,7 +270,8 @@ async function onCallback(env, cb) {
     const u = await getUser(env, chatId);
     if (!u) return;
     if (!u.grp) {
-      await say(env, chatId, "Сначала выбери группу: /group Ю-11");
+      const p = await pickerKb(env, null);
+      await say(env, chatId, "Сначала выбери группу:", p.kb);
       return;
     }
     const field = data === "remind" ? "remind" : "digest";
@@ -513,14 +552,7 @@ async function setup(env, origin) {
     description:
       "Расписание занятий ЧКТ без PDF. Выбери группу один раз: покажем, что идёт сейчас, сколько осталось, что дальше и вся неделя. Данные с официального сайта техникума.",
   });
-  out.commands = await tg(env, "setMyCommands", {
-    commands: [
-      { command: "start", description: "Открыть расписание" },
-      { command: "group", description: "Выбрать группу, например /group Ю-11" },
-      { command: "notify", description: "Уведомления" },
-      { command: "stop", description: "Выключить уведомления" },
-    ],
-  });
+  out.commands = await tg(env, "deleteMyCommands", {});
   out.menu = await tg(env, "setChatMenuButton", {
     menu_button: { type: "web_app", text: "Расписание", web_app: { url: APP_URL } },
   });

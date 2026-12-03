@@ -3,3 +3,5 @@ shots/
 __pycache__/
 *.pyc
 node_modules/
+sa-key.json
+*.key.json
