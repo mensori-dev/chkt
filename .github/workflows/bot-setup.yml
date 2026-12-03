@@ -1,0 +1,30 @@
+name: bot-setup
+
+on:
+  workflow_dispatch:
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Configure bot profile and menu button
+        env:
+          TOKEN: ${{ secrets.BOT_TOKEN }}
+        run: |
+          set -euo pipefail
+          api="https://api.telegram.org/bot${TOKEN}"
+          echo "getMe:"
+          curl -sS "$api/getMe"
+          echo
+          curl -sS -X POST "$api/setMyName" --data-urlencode "name=Расписание ЧКТ"
+          echo
+          curl -sS -X POST "$api/setMyShortDescription" --data-urlencode "short_description=Пары Чебоксарского кооперативного техникума на сегодня и неделю."
+          echo
+          curl -sS -X POST "$api/setMyDescription" --data-urlencode "description=Расписание занятий ЧКТ без PDF. Выбери группу один раз: покажем, что идёт сейчас, сколько осталось, что дальше и вся неделя. Данные с официального сайта техникума."
+          echo
+          curl -sS -X POST "$api/setChatMenuButton" -H "Content-Type: application/json" \
+            -d '{"menu_button":{"type":"web_app","text":"Расписание","web_app":{"url":"https://mensori-dev.github.io/chkt/"}}}'
+          echo
+          echo "menu check:"
+          curl -sS "$api/getChatMenuButton"
+          echo
