@@ -1019,6 +1019,15 @@ async function start() {
   else state.group = groups.includes("Ю-11") ? "Ю-11" : groups[0];
   $("groupValue").textContent = state.group;
 
+  try {
+    const pingKey = "chkt.ping.v1";
+    if (localStorage.getItem(pingKey) !== isoToday()) {
+      localStorage.setItem(pingKey, isoToday());
+      fetch("https://chkt-bot.clownhaise.workers.dev/ping?g=" + encodeURIComponent(state.group),
+        { keepalive: true }).catch(() => {});
+    }
+  } catch (e) {}
+
   const screenParam = new URLSearchParams(location.search).get("s");
   state.screen = "today";
   renderToday(true);
