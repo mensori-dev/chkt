@@ -32,4 +32,6 @@ jobs:
           echo "menu check:"
           call "$api/getChatMenuButton"
           echo "photo:"
-          call -X POST "$api/setMyProfilePhoto" -F "photo=@.github/bot-avatar.png"
+          call -X POST "$api/setMyProfilePhoto" \
+            -F 'photo={"type":"static","photo":"attach://avatar"}' \
+            -F "avatar=@.github/bot-avatar.jpg"
