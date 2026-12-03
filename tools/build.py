@@ -99,11 +99,13 @@ def main(argv):
     days = [by_date[d] for d in sorted(by_date)]
 
     # защита от резкого обеднения: в тот же день пар не может стать вдвое меньше
+    old = None
     if os.path.isfile(OUT):
         try:
             old = json.load(open(OUT, encoding="utf-8"))
         except Exception:
-            old = {"days": []}
+            old = None
+    if old:
         old_by_date = {d["date"]: count_lessons(d) for d in old.get("days", [])}
         for day in days:
             was = old_by_date.get(day["date"])
@@ -120,6 +122,9 @@ def main(argv):
     }
     if check_only:
         print("проверка ок, дней %d, пар %d" % (len(days), sum(count_lessons(d) for d in days)))
+        return 0
+    if old and old.get("days") == result["days"]:
+        print("без изменений")
         return 0
     with open(OUT, "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=1)

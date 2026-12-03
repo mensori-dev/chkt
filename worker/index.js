@@ -1,10 +1,10 @@
 const APP_URL = "https://mensori-dev.github.io/chkt/";
 const API = "https://api.telegram.org/bot";
+const TZ = 3 * 3600 * 1000;
+const MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня",
+  "июля", "августа", "сентября", "октября", "ноября", "декабря"];
 
-const WELCOME =
-  "Это расписание пар ЧКТ без PDF.\n\n" +
-  "Группу выбираешь один раз, дальше приложение сразу показывает, что идёт сейчас, сколько осталось и вся неделя.\n\n" +
-  "Жми кнопку ниже ↓";
+/* ---------- телеграм ---------- */
 
 async function tg(env, method, body) {
   const r = await fetch(`${API}${env.BOT_TOKEN}/${method}`, {
@@ -12,8 +12,404 @@ async function tg(env, method, body) {
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
-  return r.json();
+  try {
+    return await r.json();
+  } catch (e) {
+    return { ok: false };
+  }
 }
+
+function appButton() {
+  return { inline_keyboard: [[{ text: "Открыть расписание", web_app: { url: APP_URL } }]] };
+}
+
+function say(env, chatId, text, markup) {
+  return tg(env, "sendMessage", {
+    chat_id: chatId,
+    text,
+    disable_web_page_preview: true,
+    ...(markup ? { reply_markup: markup } : {}),
+  });
+}
+
+/* ---------- время и расписание ---------- */
+
+function localNow() {
+  const d = new Date(Date.now() + TZ);
+  const hh = String(d.getUTCHours()).padStart(2, "0");
+  const mm = String(d.getUTCMinutes()).padStart(2, "0");
+  return {
+    date: d.toISOString().slice(0, 10),
+    minutes: d.getUTCHours() * 60 + d.getUTCMinutes(),
+    hhmm: hh + ":" + mm,
+  };
+}
+
+function isoDaysAgo(n) {
+  const d = new Date(Date.now() + TZ - n * 86400000);
+  return d.toISOString().slice(0, 10);
+}
+
+function parseRange(time) {
+  const m = /(\d{1,2}):(\d{2})\s*[-–]\s*(\d{1,2}):(\d{2})/.exec(time || "");
+  if (!m) return null;
+  return { start: +m[1] * 60 + +m[2], end: +m[3] * 60 + +m[4] };
+}
+
+async function getSchedule() {
+  const r = await fetch(APP_URL + "schedule.json", { cf: { cacheTtl: 300 } });
+  if (!r.ok) return null;
+  try {
+    return await r.json();
+  } catch (e) {
+    return null;
+  }
+}
+
+function roomOf(l) {
+  const r = (l.room || "").trim();
+  return r && r !== "-" && r !== "—" ? r : "";
+}
+
+function normGroup(s) {
+  return String(s || "").toUpperCase().replace(/[\s.]/g, "");
+}
+
+function groupsOf(sched) {
+  const set = new Set();
+  for (const d of (sched && sched.days) || []) {
+    for (const g of Object.keys(d.groups || {})) set.add(g);
+  }
+  return [...set];
+}
+
+function plural(n, one, few, many) {
+  const m10 = n % 10, m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return one;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20)) return few;
+  return many;
+}
+
+/* ---------- база ---------- */
+
+async function touch(env, chatId) {
+  const lp = localNow();
+  await env.DB.prepare(
+    "INSERT INTO users (chat_id, created, last_seen) VALUES (?, ?, ?) ON CONFLICT(chat_id) DO UPDATE SET last_seen = excluded.last_seen"
+  ).bind(chatId, lp.date, lp.date).run();
+}
+
+function getUser(env, chatId) {
+  return env.DB.prepare("SELECT * FROM users WHERE chat_id = ?").bind(chatId).first();
+}
+
+function setMeta(env, key, value) {
+  return env.DB.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    .bind(key, value).run();
+}
+
+async function meta(env, key) {
+  const row = await env.DB.prepare("SELECT value FROM meta WHERE key = ?").bind(key).first();
+  return row ? row.value : "";
+}
+
+/* ---------- тексты ---------- */
+
+function welcomeText() {
+  return "Расписание ЧКТ\n\n" +
+    "Группа выбирается один раз. Дальше приложение показывает, что идёт сейчас, сколько осталось и вся неделя.\n\n" +
+    "Можно включить напоминания: за 15 минут до пары и сводку утром в 7:30.\n\n" +
+    "Команды: /group Ю-11, /notify, /stop";
+}
+
+function settingsText(u) {
+  const g = u && u.grp ? u.grp : "не выбрана";
+  return "Настройки\n\n" +
+    "Группа: " + g + "\n" +
+    "Напоминания за 15 минут: " + (u && u.remind ? "вкл" : "выкл") + "\n" +
+    "Сводка в 7:30: " + (u && u.digest ? "вкл" : "выкл") + "\n\n" +
+    "Сменить группу: /group Ю-11\n" +
+    "Выключить всё: /stop";
+}
+
+function settingsKb(u) {
+  const g = u && u.grp ? u.grp : "не выбрана";
+  return {
+    inline_keyboard: [
+      [{ text: "Группа: " + g, callback_data: "grp" }, { text: "Открыть расписание", web_app: { url: APP_URL } }],
+      [
+        { text: "Напоминания: " + (u && u.remind ? "вкл" : "выкл"), callback_data: "remind" },
+        { text: "Сводка: " + (u && u.digest ? "вкл" : "выкл"), callback_data: "digest" },
+      ],
+    ],
+  };
+}
+
+function digestText(date, lessons, day) {
+  if (!day) return "На сегодня расписания на сайте ещё нет. Как появится, приложение покажет.";
+  if (!lessons.length) return "Сегодня пар нет.";
+  const d = new Date(date + "T12:00:00");
+  const head = "Сегодня, " + d.getDate() + " " + MONTHS[d.getMonth()] + ": " +
+    lessons.length + " " + plural(lessons.length, "пара", "пары", "пар") + ".";
+  const lines = lessons.map((l) =>
+    String(l.time || "").split(/[-–]/)[0] + " " + l.subject + (roomOf(l) ? ", каб. " + roomOf(l) : ""));
+  return head + "\n" + lines.join("\n");
+}
+
+/* ---------- сообщения ---------- */
+
+async function onMessage(env, msg) {
+  const chatId = msg.chat.id;
+  await touch(env, chatId);
+  const text = (msg.text || "").trim();
+  const cmd = (text.split(/\s+/)[0] || "").replace(/@\w+$/i, "").toLowerCase();
+
+  if (cmd === "/group") {
+    const want = text.replace(/^\/group(@\w+)?\s*/i, "").trim();
+    if (!want) {
+      await say(env, chatId, "Напиши группу так: /group Ю-11", appButton());
+      return;
+    }
+    const sched = await getSchedule();
+    const found = groupsOf(sched).find((g) => normGroup(g) === normGroup(want));
+    if (!found) {
+      await say(env, chatId, "Не нашёл группу «" + want + "». Напиши как в приложении, например /group Ю-11", appButton());
+      return;
+    }
+    await env.DB.prepare("UPDATE users SET grp = ? WHERE chat_id = ?").bind(found, chatId).run();
+    await say(env, chatId, settingsText(await getUser(env, chatId)), settingsKb(await getUser(env, chatId)));
+    return;
+  }
+
+  if (cmd === "/notify" || cmd === "/settings") {
+    const u = await getUser(env, chatId);
+    await say(env, chatId, settingsText(u), settingsKb(u));
+    return;
+  }
+
+  if (cmd === "/stop") {
+    await env.DB.prepare("UPDATE users SET remind = 0, digest = 0 WHERE chat_id = ?").bind(chatId).run();
+    await say(env, chatId, "Уведомления выключены. Включить обратно: /notify", appButton());
+    return;
+  }
+
+  if (cmd === "/forget") {
+    await env.DB.prepare("DELETE FROM users WHERE chat_id = ?").bind(chatId).run();
+    await env.DB.prepare("DELETE FROM digest_sent WHERE chat_id = ?").bind(chatId).run();
+    await env.DB.prepare("DELETE FROM reminded WHERE chat_id = ?").bind(chatId).run();
+    await say(env, chatId, "Удалил твои данные. Если захочешь снова, нажми /start.");
+    return;
+  }
+
+  const kb = {
+    inline_keyboard: [[
+      { text: "Открыть расписание", web_app: { url: APP_URL } },
+      { text: "Уведомления", callback_data: "menu" },
+    ]],
+  };
+  await say(env, chatId, welcomeText(), kb);
+}
+
+async function onCallback(env, cb) {
+  await tg(env, "answerCallbackQuery", { callback_query_id: cb.id });
+  const chatId = cb.message && cb.message.chat ? cb.message.chat.id : (cb.from && cb.from.id);
+  if (!chatId) return;
+  await touch(env, chatId);
+  const data = cb.data || "";
+
+  if (data === "grp") {
+    await say(env, chatId, "Напиши группу сообщением, например: /group Ю-11");
+    return;
+  }
+
+  if (data === "menu") {
+    const u = await getUser(env, chatId);
+    await say(env, chatId, settingsText(u), settingsKb(u));
+    return;
+  }
+
+  if (data === "remind" || data === "digest") {
+    const u = await getUser(env, chatId);
+    if (!u) return;
+    if (!u.grp) {
+      await say(env, chatId, "Сначала выбери группу: /group Ю-11");
+      return;
+    }
+    const field = data === "remind" ? "remind" : "digest";
+    await env.DB.prepare("UPDATE users SET " + field + " = ? WHERE chat_id = ?").bind(u[field] ? 0 : 1, chatId).run();
+    const fresh = await getUser(env, chatId);
+    const text = settingsText(fresh);
+    const kb = settingsKb(fresh);
+    if (cb.message && cb.message.message_id) {
+      const r = await tg(env, "editMessageText", {
+        chat_id: chatId, message_id: cb.message.message_id, text, reply_markup: kb,
+      });
+      if (!r || !r.ok) await say(env, chatId, text, kb);
+    } else {
+      await say(env, chatId, text, kb);
+    }
+  }
+}
+
+/* ---------- крон: напоминания и сводка ---------- */
+
+async function runCron(env) {
+  const lp = localNow();
+  const sched = await getSchedule();
+  if (!sched) {
+    await setMeta(env, "last_cron", lp.date + " " + lp.hhmm + " нет расписания");
+    return;
+  }
+
+  const day = (sched.days || []).find((d) => d.date === lp.date) || null;
+  const rows = (await env.DB.prepare("SELECT chat_id, grp, remind, digest FROM users WHERE grp IS NOT NULL").all()).results;
+  let sent = 0;
+
+  if (day) {
+    const doneRows = (await env.DB.prepare("SELECT chat_id, n FROM reminded WHERE day = ?").bind(lp.date).all()).results;
+    const done = new Set(doneRows.map((r) => r.chat_id + ":" + r.n));
+    const due = [];
+    for (const u of rows) {
+      if (!u.remind) continue;
+      for (const l of day.groups[u.grp] || []) {
+        if (!l.n || l.n <= 0) continue;
+        const r = parseRange(l.time);
+        if (!r) continue;
+        const left = r.start - lp.minutes;
+        if (left <= 0 || left > 15) continue;
+        if (done.has(u.chat_id + ":" + l.n)) continue;
+        due.push({ u, l, left });
+      }
+    }
+    due.sort((a, b) => a.left - b.left);
+
+    const batch = [];
+    for (const d of due) {
+      if (sent >= 40) break;
+      const room = roomOf(d.l);
+      const text = "Через " + d.left + " мин: " + d.l.n + " пара, " + d.l.subject +
+        (room ? ", каб. " + room : "") + ", " + d.l.time;
+      const res = await say(env, d.u.chat_id, text, appButton());
+      if (res && res.ok) {
+        batch.push([d.u.chat_id, lp.date, d.l.n]);
+        sent++;
+      }
+    }
+    if (batch.length) {
+      await env.DB.batch(batch.map(([c, dayKey, n]) =>
+        env.DB.prepare("INSERT OR IGNORE INTO reminded (chat_id, day, n) VALUES (?, ?, ?)").bind(c, dayKey, n)
+      ));
+    }
+  }
+
+  // утренняя сводка, 07:30–07:59
+  if (lp.minutes >= 450 && lp.minutes < 480) {
+    const due = (await env.DB.prepare(
+      "SELECT u.chat_id, u.grp FROM users u WHERE u.digest = 1 AND u.grp IS NOT NULL " +
+      "AND NOT EXISTS (SELECT 1 FROM digest_sent d WHERE d.chat_id = u.chat_id AND d.day = ?) LIMIT 30"
+    ).bind(lp.date).all()).results;
+
+    const okIds = [];
+    for (const u of due) {
+      const lessons = day ? (day.groups[u.grp] || []).filter((l) => l.n > 0) : [];
+      const res = await say(env, u.chat_id, digestText(lp.date, lessons, day), appButton());
+      if (res && res.ok) okIds.push(u.chat_id);
+    }
+    if (okIds.length) {
+      await env.DB.batch(okIds.map((c) =>
+        env.DB.prepare("INSERT OR IGNORE INTO digest_sent (chat_id, day) VALUES (?, ?)").bind(c, lp.date)
+      ));
+    }
+    sent += okIds.length;
+  }
+
+  if (sent > 0 || lp.minutes % 10 === 0) {
+    await setMeta(env, "last_cron", lp.date + " " + lp.hhmm + ", отправлено " + sent);
+  }
+}
+
+/* ---------- админка ---------- */
+
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+async function adminPage(env) {
+  const lp = localNow();
+  const weekAgo = isoDaysAgo(6);
+  const one = async (sql, ...args) => {
+    const row = await env.DB.prepare(sql).bind(...args).first();
+    return row ? Number(row.n || 0) : 0;
+  };
+  const many = async (sql, ...args) => (await env.DB.prepare(sql).bind(...args).all()).results;
+
+  const total = await one("SELECT COUNT(*) AS n FROM users");
+  const withGroup = await one("SELECT COUNT(*) AS n FROM users WHERE grp IS NOT NULL");
+  const remindOn = await one("SELECT COUNT(*) AS n FROM users WHERE remind = 1 AND grp IS NOT NULL");
+  const digestOn = await one("SELECT COUNT(*) AS n FROM users WHERE digest = 1 AND grp IS NOT NULL");
+  const activeToday = await one("SELECT COUNT(*) AS n FROM users WHERE last_seen = ?", lp.date);
+  const activeWeek = await one("SELECT COUNT(*) AS n FROM users WHERE last_seen >= ?", weekAgo);
+  const pingsToday = await one("SELECT COALESCE(SUM(n), 0) AS n FROM pings WHERE day = ?", lp.date);
+  const pingsWeek = await one("SELECT COALESCE(SUM(n), 0) AS n FROM pings WHERE day >= ?", weekAgo);
+  const topApp = await many("SELECT grp, SUM(n) AS n FROM pings WHERE day >= ? GROUP BY grp ORDER BY n DESC LIMIT 12", weekAgo);
+  const topBot = await many("SELECT grp, COUNT(*) AS n FROM users WHERE grp IS NOT NULL GROUP BY grp ORDER BY n DESC LIMIT 12");
+  const lastCron = await meta(env, "last_cron");
+
+  let scheduleStamp = "нет данных";
+  try {
+    const s = await getSchedule();
+    if (s && s.generatedAt) scheduleStamp = new Date(s.generatedAt).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" });
+  } catch (e) {}
+
+  const rows = (list, title) => {
+    if (!list.length) return '<p class="muted">пока пусто</p>';
+    const max = Math.max(...list.map((x) => Number(x.n)));
+    return '<table><tr><th></th><th>группа</th><th class="num">сколько</th></tr>' + list.map((x, i) =>
+      '<tr><td class="muted">' + (i + 1) + '</td><td>' + esc(x.grp) + '</td><td class="num">' + Number(x.n) +
+      '<span class="bar" style="width:' + Math.round((Number(x.n) / max) * 100) + '%"></span></td></tr>').join("") + "</table>";
+  };
+
+  return `<!doctype html><html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Админка ЧКТ</title>
+<style>
+body{margin:0;background:#f4f3ef;color:#14181c;font:15px/1.45 -apple-system,Segoe UI,Roboto,sans-serif}
+.wrap{max-width:760px;margin:0 auto;padding:20px 16px 40px}
+h1{font-size:20px;margin:0 0 4px}
+.muted{color:#6b7075;font-size:13px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:16px 0}
+.card{background:#fff;border:1px solid #e3e0d8;border-radius:12px;padding:12px}
+.card b{display:block;font-size:26px;line-height:1.1}
+.card span{font-size:12px;color:#6b7075}
+section{background:#fff;border:1px solid #e3e0d8;border-radius:12px;padding:14px;margin-top:12px}
+h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#6b7075;margin:0 0 10px}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#6b7075;font-weight:600}
+td,th{padding:6px 4px;border-top:1px solid #eeeae2}
+tr:first-child td,tr:first-child th{border-top:0}
+.num{text-align:right;position:relative}
+.bar{position:absolute;left:0;bottom:2px;height:2px;background:#1f6b4f;border-radius:2px;opacity:.5}
+</style></head><body><div class="wrap">
+<h1>Расписание ЧКТ</h1>
+<p class="muted">данные обновлены: ${esc(scheduleStamp)} · крон: ${esc(lastCron || "ещё не запускался")}</p>
+<div class="cards">
+<div class="card"><b>${total}</b><span>пользователей бота</span></div>
+<div class="card"><b>${withGroup}</b><span>выбрали группу</span></div>
+<div class="card"><b>${activeToday}</b><span>активны сегодня</span></div>
+<div class="card"><b>${activeWeek}</b><span>активны за 7 дней</span></div>
+<div class="card"><b>${pingsToday}</b><span>заходов в приложение сегодня</span></div>
+<div class="card"><b>${pingsWeek}</b><span>заходов за 7 дней</span></div>
+<div class="card"><b>${remindOn}</b><span>с напоминаниями</span></div>
+<div class="card"><b>${digestOn}</b><span>со сводкой утром</span></div>
+</div>
+<section><h2>Группы в приложении, 7 дней</h2>${rows(topApp)}</section>
+<section><h2>Группы у бота</h2>${rows(topBot)}</section>
+</div></body></html>`;
+}
+
+/* ---------- setup ---------- */
 
 async function setup(env, origin) {
   const out = {};
@@ -26,7 +422,12 @@ async function setup(env, origin) {
       "Расписание занятий ЧКТ без PDF. Выбери группу один раз: покажем, что идёт сейчас, сколько осталось, что дальше и вся неделя. Данные с официального сайта техникума.",
   });
   out.commands = await tg(env, "setMyCommands", {
-    commands: [{ command: "start", description: "Открыть расписание" }],
+    commands: [
+      { command: "start", description: "Открыть расписание" },
+      { command: "group", description: "Выбрать группу, например /group Ю-11" },
+      { command: "notify", description: "Уведомления" },
+      { command: "stop", description: "Выключить уведомления" },
+    ],
   });
   out.menu = await tg(env, "setChatMenuButton", {
     menu_button: { type: "web_app", text: "Расписание", web_app: { url: APP_URL } },
@@ -34,7 +435,7 @@ async function setup(env, origin) {
   out.webhook = await tg(env, "setWebhook", {
     url: origin + "/",
     secret_token: env.WEBHOOK_SECRET,
-    allowed_updates: ["message"],
+    allowed_updates: ["message", "callback_query"],
   });
   out.webhookInfo = await tg(env, "getWebhookInfo", {});
   try {
@@ -54,6 +455,8 @@ async function setup(env, origin) {
   return out;
 }
 
+/* ---------- вход ---------- */
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
@@ -64,6 +467,28 @@ export default {
       }
       return new Response(JSON.stringify(await setup(env, url.origin)), {
         headers: { "content-type": "application/json" },
+      });
+    }
+
+    if (url.pathname === "/admin") {
+      if (!env.ADMIN_KEY || url.searchParams.get("key") !== env.ADMIN_KEY) {
+        return new Response("forbidden", { status: 403 });
+      }
+      return new Response(await adminPage(env), {
+        headers: { "content-type": "text/html; charset=utf-8", "x-robots-tag": "noindex" },
+      });
+    }
+
+    if (url.pathname === "/ping") {
+      const g = (url.searchParams.get("g") || "").replace(/[^\wА-Яа-яЁё-]/g, "").slice(0, 24);
+      if (g) {
+        const lp = localNow();
+        await env.DB.prepare(
+          "INSERT INTO pings (day, grp, n) VALUES (?, ?, 1) ON CONFLICT(day, grp) DO UPDATE SET n = n + 1"
+        ).bind(lp.date, g).run();
+      }
+      return new Response("ok", {
+        headers: { "content-type": "text/plain", "access-control-allow-origin": "*" },
       });
     }
 
@@ -79,16 +504,15 @@ export default {
       return new Response("ok");
     }
 
-    const msg = update.message || update.edited_message;
-    if (!msg || !msg.chat || !msg.text) return new Response("ok");
-
-    await tg(env, "sendMessage", {
-      chat_id: msg.chat.id,
-      text: WELCOME,
-      reply_markup: {
-        inline_keyboard: [[{ text: "Открыть расписание", web_app: { url: APP_URL } }]],
-      },
-    });
+    if (update.message && update.message.chat) {
+      await onMessage(env, update.message);
+    } else if (update.callback_query) {
+      await onCallback(env, update.callback_query);
+    }
     return new Response("ok");
+  },
+
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(runCron(env));
   },
 };
