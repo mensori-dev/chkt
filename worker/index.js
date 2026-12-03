@@ -328,6 +328,97 @@ async function runCron(env) {
   }
 }
 
+/* ---------- приём расписания от сборщика ---------- */
+
+const REPO = "mensori-dev/chkt";
+const FILE = "schedule.json";
+
+function b64utf8(str) {
+  const bytes = new TextEncoder().encode(str);
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+async function hashDays(days) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(days)));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function gh(env, path, method, body) {
+  const r = await fetch("https://api.github.com/repos/" + REPO + path, {
+    method: method || "GET",
+    headers: {
+      authorization: "Bearer " + env.GITHUB_TOKEN,
+      accept: "application/vnd.github+json",
+      "user-agent": "chkt-bot",
+      "content-type": "application/json",
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  let data = null;
+  try {
+    data = await r.json();
+  } catch (e) {}
+  return { status: r.status, data: data };
+}
+
+async function publishSchedule(env, payload) {
+  const lp = localNow();
+  const days = payload && payload.days;
+  if (!Array.isArray(days) || days.length < 2) return { ok: false, error: "дней меньше двух" };
+  for (const d of days) {
+    if (!d || !/^\d{4}-\d{2}-\d{2}$/.test(String(d.date)) || !d.groups) {
+      return { ok: false, error: "битый день" };
+    }
+  }
+
+  const h = await hashDays(days);
+  const stored = await meta(env, "days_hash");
+  const parts = stored.split(" ");
+  if (parts[0] === h && Date.now() - Number(parts[1] || 0) < 3600 * 1000) {
+    await setMeta(env, "last_build", lp.date + " " + lp.hhmm + " без изменений");
+    return { ok: true, changed: false };
+  }
+
+  let current = null;
+  try {
+    const r = await fetch(APP_URL + FILE + "?t=" + Date.now(), { cf: { cacheTtl: 0 } });
+    if (r.ok) current = await r.json();
+  } catch (e) {}
+  if (current && JSON.stringify(current.days) === JSON.stringify(days)) {
+    await setMeta(env, "days_hash", h + " " + Date.now());
+    await setMeta(env, "last_build", lp.date + " " + lp.hhmm + " без изменений");
+    return { ok: true, changed: false };
+  }
+
+  const info = await gh(env, "/contents/" + FILE + "?ref=main");
+  const sha = info.data && info.data.sha;
+  if (info.status !== 200 || !sha) {
+    await setMeta(env, "last_build", lp.date + " " + lp.hhmm + " ошибка github " + info.status);
+    return { ok: false, error: "github " + info.status };
+  }
+
+  const text = JSON.stringify(payload, null, 1) + "\n";
+  const put = await gh(env, "/contents/" + FILE, "PUT", {
+    message: "Расписание обновлено автоматически",
+    content: b64utf8(text),
+    sha: sha,
+    branch: "main",
+  });
+  if (put.status !== 200 && put.status !== 201) {
+    const why = (put.data && put.data.message) || "";
+    await setMeta(env, "last_build", lp.date + " " + lp.hhmm + " ошибка github " + put.status);
+    return { ok: false, error: "github " + put.status, detail: why };
+  }
+  await setMeta(env, "days_hash", h + " " + Date.now());
+  await setMeta(env, "last_build", lp.date + " " + lp.hhmm + " опубликовано, дней " + days.length);
+  return { ok: true, changed: true, commit: put.data && put.data.commit && put.data.commit.sha };
+}
+
 /* ---------- админка ---------- */
 
 function esc(s) {
@@ -355,6 +446,7 @@ async function adminPage(env) {
   const topApp = await many("SELECT grp, SUM(n) AS n FROM pings WHERE day >= ? GROUP BY grp ORDER BY n DESC LIMIT 12", weekAgo);
   const topBot = await many("SELECT grp, COUNT(*) AS n FROM users WHERE grp IS NOT NULL GROUP BY grp ORDER BY n DESC LIMIT 12");
   const lastCron = await meta(env, "last_cron");
+  const lastBuild = await meta(env, "last_build");
 
   let scheduleStamp = "нет данных";
   try {
@@ -393,7 +485,7 @@ tr:first-child td,tr:first-child th{border-top:0}
 .bar{position:absolute;left:0;bottom:2px;height:2px;background:#1f6b4f;border-radius:2px;opacity:.5}
 </style></head><body><div class="wrap">
 <h1>Расписание ЧКТ</h1>
-<p class="muted">данные обновлены: ${esc(scheduleStamp)} · крон: ${esc(lastCron || "ещё не запускался")}</p>
+<p class="muted">данные обновлены: ${esc(scheduleStamp)} · крон: ${esc(lastCron || "ещё не запускался")} · сборка расписания: ${esc(lastBuild || "ещё не было")}</p>
 <div class="cards">
 <div class="card"><b>${total}</b><span>пользователей бота</span></div>
 <div class="card"><b>${withGroup}</b><span>выбрали группу</span></div>
@@ -489,6 +581,26 @@ export default {
       }
       return new Response("ok", {
         headers: { "content-type": "text/plain", "access-control-allow-origin": "*" },
+      });
+    }
+
+    if (url.pathname === "/schedule") {
+      if (!env.SCHEDULE_KEY || url.searchParams.get("key") !== env.SCHEDULE_KEY) {
+        return new Response("forbidden", { status: 403 });
+      }
+      if (req.method !== "POST") return new Response("post only", { status: 405 });
+      let payload = null;
+      try {
+        payload = await req.json();
+      } catch (e) {
+        return new Response(JSON.stringify({ ok: false, error: "не json" }), {
+          status: 400, headers: { "content-type": "application/json" },
+        });
+      }
+      const out = await publishSchedule(env, payload);
+      return new Response(JSON.stringify(out), {
+        status: out.ok ? 200 : 400,
+        headers: { "content-type": "application/json" },
       });
     }
 

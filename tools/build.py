@@ -12,6 +12,7 @@ import sys
 import json
 import urllib.request
 from datetime import datetime, timezone, timedelta
+from email.utils import parsedate_to_datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -56,17 +57,17 @@ def check_day(day):
     return None
 
 
-def main(argv):
-    local = "--local" in argv
-    check_only = "--check" in argv
-    os.makedirs(DATA, exist_ok=True)
-
+def collect(download=True, data_dir=None):
+    """Скачать и разобрать PDF. Возвращает дни, прошедшие проверку."""
+    data_dir = data_dir or DATA
+    os.makedirs(data_dir, exist_ok=True)
     days = []
     for stem in FILES:
-        path = os.path.join(DATA, stem + ".pdf")
-        if not local:
+        path = os.path.join(data_dir, stem + ".pdf")
+        lm = None
+        if download:
             try:
-                fetch(stem, path)
+                lm = fetch(stem, path)
             except Exception as e:
                 print("%s: не скачался (%s)" % (stem, e))
                 if not os.path.isfile(path):
@@ -79,6 +80,11 @@ def main(argv):
         if err:
             print("%s: %s, пропускаю" % (stem, err))
             continue
+        if lm:
+            try:
+                day["modified"] = parsedate_to_datetime(lm).isoformat(timespec="seconds")
+            except Exception:
+                pass
         bad = check_day(day)
         if bad:
             print("%s: %s, НЕ публикую" % (stem, bad))
@@ -86,17 +92,32 @@ def main(argv):
         print("%s: %s, групп %d, пар %d" % (stem, day["date"], len(day["groups"]), count_lessons(day)))
         days.append(day)
 
-    if len(days) < 2:
-        print("годных дней меньше двух, сборка отменена")
-        return 1
-
     # один и тот же день не должен приехать дважды: оставляем более свежий файл
     by_date = {}
     for day in days:
         old = by_date.get(day["date"])
         if old is None or day["modified"] > old["modified"]:
             by_date[day["date"]] = day
-    days = [by_date[d] for d in sorted(by_date)]
+    return [by_date[d] for d in sorted(by_date)]
+
+
+def build_payload(days):
+    return {
+        "generatedAt": datetime.now(timezone(timedelta(hours=3))).isoformat(timespec="seconds"),
+        "source": "https://21chkt.ru/raspisanie",
+        "calls": {"A": BELLS["A"], "B": BELLS["B"]},
+        "days": days,
+    }
+
+
+def main(argv):
+    local = "--local" in argv
+    check_only = "--check" in argv
+    days = collect(not local)
+
+    if len(days) < 2:
+        print("годных дней меньше двух, сборка отменена")
+        return 1
 
     # защита от резкого обеднения: в тот же день пар не может стать вдвое меньше
     old = None
@@ -114,12 +135,7 @@ def main(argv):
                 print("%s: было %d пар, стало %d — публикацию отменяю" % (day["date"], was, now))
                 return 1
 
-    result = {
-        "generatedAt": datetime.now(timezone(timedelta(hours=3))).isoformat(timespec="seconds"),
-        "source": "https://21chkt.ru/raspisanie",
-        "calls": {"A": BELLS["A"], "B": BELLS["B"]},
-        "days": days,
-    }
+    result = build_payload(days)
     if check_only:
         print("проверка ок, дней %d, пар %d" % (len(days), sum(count_lessons(d) for d in days)))
         return 0
