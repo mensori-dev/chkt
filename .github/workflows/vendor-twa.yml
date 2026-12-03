@@ -1,0 +1,33 @@
+name: vendor-twa
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download telegram-web-app.js
+        run: |
+          set -euo pipefail
+          curl -sSL --retry 6 --retry-all-errors --retry-delay 3 \
+            --connect-timeout 20 --max-time 60 \
+            https://telegram.org/js/telegram-web-app.js -o telegram-web-app.js
+          wc -c telegram-web-app.js
+          head -c 120 telegram-web-app.js
+          echo
+      - name: Commit if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add telegram-web-app.js
+          if git diff --cached --quiet; then
+            echo "no changes"
+          else
+            git commit -m "Локальная копия telegram-web-app.js"
+            git push
+          fi
