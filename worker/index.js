@@ -341,8 +341,8 @@ async function runCron(env) {
     }
   }
 
-  // утренняя сводка, 07:30–07:59
-  if (lp.minutes >= 450 && lp.minutes < 480) {
+  // утренняя сводка, 07:30–07:59, только если на сегодня есть расписание
+  if (day && lp.minutes >= 450 && lp.minutes < 480) {
     const due = (await env.DB.prepare(
       "SELECT u.chat_id, u.grp FROM users u WHERE u.digest = 1 AND u.grp IS NOT NULL " +
       "AND NOT EXISTS (SELECT 1 FROM digest_sent d WHERE d.chat_id = u.chat_id AND d.day = ?) LIMIT 30"
