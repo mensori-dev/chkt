@@ -14,6 +14,7 @@
 import json
 import os
 import sys
+import time
 import traceback
 import urllib.error
 import urllib.parse
@@ -33,14 +34,21 @@ DATA = "/tmp/chkt"
 def post(payload):
     key = os.environ["SCHEDULE_KEY"]
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(
-        WORKER + "/schedule?key=" + urllib.parse.quote(key),
-        data=body,
-        method="POST",
-        headers={"content-type": "application/json", "user-agent": "chkt-yandex/1.0"},
-    )
-    with urllib.request.urlopen(req, timeout=120) as r:
-        return r.status, r.read().decode("utf-8")
+    last = None
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(
+                WORKER + "/schedule?key=" + urllib.parse.quote(key),
+                data=body,
+                method="POST",
+                headers={"content-type": "application/json", "user-agent": "chkt-yandex/1.0"},
+            )
+            with urllib.request.urlopen(req, timeout=120) as r:
+                return r.status, r.read().decode("utf-8")
+        except Exception as e:
+            last = e
+            time.sleep(3)
+    raise last
 
 
 def handler(event, context):

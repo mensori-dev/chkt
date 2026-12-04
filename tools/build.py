@@ -10,6 +10,7 @@
 import os
 import sys
 import json
+import time
 import urllib.request
 from datetime import datetime, timezone, timedelta
 from email.utils import parsedate_to_datetime
@@ -28,13 +29,20 @@ MIN_LESSONS = 80
 
 def fetch(stem, path):
     url = BASE + stem + ".pdf"
-    req = urllib.request.Request(url, headers={"User-Agent": "chkt-schedule/1.0"})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        body = r.read()
-        modified = r.headers.get("Last-Modified")
-    with open(path, "wb") as f:
-        f.write(body)
-    return modified
+    last = None
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "chkt-schedule/1.0"})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                body = r.read()
+                modified = r.headers.get("Last-Modified")
+            with open(path, "wb") as f:
+                f.write(body)
+            return modified
+        except Exception as e:
+            last = e
+            time.sleep(2)
+    raise last
 
 
 def count_lessons(day):
