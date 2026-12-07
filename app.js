@@ -338,6 +338,11 @@ function snowSeason() {
   return (d.getMonth() === 11 && d.getDate() >= 20) || (d.getMonth() === 0 && d.getDate() <= 10);
 }
 
+function snowWinter() {
+  const m = new Date().getMonth();
+  return m === 11 || m === 0;
+}
+
 function snowOn() {
   if (settings.motion === "reduced") return false;
   if (settings.snow === "on") return true;
@@ -722,7 +727,7 @@ function renderMore() {
 
   $("optCompact").checked = !!settings.compact;
   $("optTeacher").checked = !!settings.teacher;
-  $("snowRow").hidden = !(snowSeason() || settings.snow === "on");
+  $("snowRow").hidden = !(snowWinter() || settings.snow === "on");
   $("optSnow").checked = snowOn();
   $("groupCurrent").textContent = state.group || "—";
 
