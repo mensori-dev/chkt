@@ -3,21 +3,20 @@
 
 Расписание ЧКТ отдаёт PDF только российским адресам, поэтому GitHub и Cloudflare
 не подходят. Эта функция крутится в Яндекс Облаке по таймеру: скачивает PDF,
-разбирает их тем же парсером, что и локальная сборка, и отправляет готовый JSON
-воркеру бота. Воркер сравнивает с текущим schedule.json и коммитит в GitHub,
-если данные реально изменились.
+разбирает их тем же парсером, что и локальная сборка, и коммитит schedule.json
+в GitHub, если данные реально изменились. Воркер бота сам замечает изменения
+на сайте и рассылает уведомления.
 
 Переменные окружения:
-  SCHEDULE_KEY  — общий ключ с воркером (обязательно)
-  CHKT_URL      — адрес воркера, по умолчанию боевой
+  GITHUB_TOKEN  — токен с правом записи в репозиторий (обязательно)
+  GH_REPO       — репозиторий, по умолчанию mensori-dev/chkt
 """
+import base64
 import json
 import os
 import sys
-import time
 import traceback
 import urllib.error
-import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -27,42 +26,65 @@ if os.path.isfile(os.path.join(os.path.dirname(HERE), "build.py")):
     sys.path.insert(0, os.path.dirname(HERE))
 import build  # noqa: E402
 
-WORKER = os.environ.get("CHKT_URL", "https://chkt-bot.clownhaise.workers.dev").rstrip("/")
+API = "https://api.github.com"
+REPO = os.environ.get("GH_REPO", "mensori-dev/chkt")
+FILE = "schedule.json"
 DATA = "/tmp/chkt"
 
 
-def post(payload):
-    key = os.environ["SCHEDULE_KEY"]
-    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    last = None
-    for attempt in range(3):
-        try:
-            req = urllib.request.Request(
-                WORKER + "/schedule?key=" + urllib.parse.quote(key),
-                data=body,
-                method="POST",
-                headers={"content-type": "application/json", "user-agent": "chkt-yandex/1.0"},
-            )
-            with urllib.request.urlopen(req, timeout=120) as r:
-                return r.status, r.read().decode("utf-8")
-        except Exception as e:
-            last = e
-            time.sleep(3)
-    raise last
+def gh(method, path, body=None):
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(
+        API + "/repos/" + REPO + path,
+        data=data,
+        method=method,
+        headers={
+            "authorization": "Bearer " + os.environ["GITHUB_TOKEN"],
+            "accept": "application/vnd.github+json",
+            "user-agent": "chkt-yandex/1.0",
+            "content-type": "application/json",
+            "x-github-api-version": "2022-11-28",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=60) as r:
+        text = r.read().decode("utf-8") or "{}"
+        return r.status, json.loads(text)
+
+
+def commit(payload):
+    status, info = gh("GET", "/contents/" + FILE + "?ref=main")
+    sha = info.get("sha")
+    raw = base64.b64decode((info.get("content") or "").replace("\n", "")).decode("utf-8")
+    try:
+        old = json.loads(raw)
+    except Exception:
+        old = {}
+    if old.get("days") == payload["days"]:
+        return {"changed": False}
+
+    text = json.dumps(payload, ensure_ascii=False, indent=1) + "\n"
+    body = {
+        "message": "Расписание обновлено автоматически",
+        "content": base64.b64encode(text.encode("utf-8")).decode("ascii"),
+        "sha": sha,
+        "branch": "main",
+    }
+    st, res = gh("PUT", "/contents/" + FILE, body)
+    return {"changed": True, "status": st, "commit": (res.get("commit") or {}).get("sha")}
 
 
 def handler(event, context):
     try:
         days = build.collect(True, DATA)
         if len(days) < 2:
-            msg = "годных дней меньше двух, ничего не отправляю"
+            msg = "годных дней меньше двух, ничего не публикую"
             print(msg)
             return {"ok": False, "error": msg}
 
         payload = build.build_payload(days)
-        status, answer = post(payload)
-        print("worker:", status, answer)
-        return {"ok": status == 200, "days": len(days), "worker": answer}
+        result = commit(payload)
+        print("github:", json.dumps(result))
+        return {"ok": True, "days": len(days), "github": result}
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", "replace")[:300]
         print("http error:", e.code, detail)

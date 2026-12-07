@@ -328,6 +328,38 @@ async function onCallback(env, cb) {
 
 /* ---------- крон: уведомление о новом расписании ---------- */
 
+async function watchSchedule(env, sched, lp) {
+  const days = (sched && sched.days) || [];
+  if (!days.length) return;
+
+  const json = JSON.stringify(days);
+  const prev = await meta(env, "days_snapshot");
+  if (!prev) {
+    await setMeta(env, "days_snapshot", json);
+    return;
+  }
+  if (prev === json) return;
+
+  await setMeta(env, "days_snapshot", json);
+  if (await meta(env, "announce_queue")) return;
+
+  let oldDays = null;
+  try { oldDays = JSON.parse(prev); } catch (e) {}
+  if (!Array.isArray(oldDays)) return;
+
+  const entries = diffDays(oldDays, days).filter((e) => e.date >= lp.date);
+  if (!entries.length) return;
+
+  await setMeta(env, "announce_queue", JSON.stringify({
+    id: String(Date.now()),
+    at: lp.date + " " + lp.hhmm,
+    entries,
+    groups: affectedGroups(entries),
+    sent: 0,
+  }));
+  await setMeta(env, "last_schedule_change", lp.date + " " + lp.hhmm);
+}
+
 async function runAnnounce(env) {
   const raw = await meta(env, "announce_queue");
   if (!raw) return 0;
@@ -401,6 +433,7 @@ async function runCron(env) {
   }
 
   const day = (sched.days || []).find((d) => d.date === lp.date) || null;
+  await watchSchedule(env, sched, lp);
   const rows = (await env.DB.prepare("SELECT chat_id, grp, remind, digest FROM users WHERE grp IS NOT NULL").all()).results;
   let sent = await runAnnounce(env);
 
@@ -584,6 +617,7 @@ async function publishSchedule(env, payload, opts) {
   }
   await setMeta(env, "days_hash", h + " " + Date.now());
   await setMeta(env, "last_build", lp.date + " " + lp.hhmm + " опубликовано, дней " + days.length);
+  await setMeta(env, "days_snapshot", JSON.stringify(days));
 
   // ставим в очередь уведомление об изменениях, рассылает ежеминутный крон
   const entries = (current && Array.isArray(current.days) ? diffDays(current.days, days) : [])
