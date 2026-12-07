@@ -1,3 +1,5 @@
+import { diffDays, affectedGroups, buildMessages } from "./diff.js";
+
 const APP_URL = "https://mensori-dev.github.io/chkt/";
 const API = "https://api.telegram.org/bot";
 const TZ = 3 * 3600 * 1000;
@@ -118,7 +120,7 @@ async function meta(env, key) {
 function welcomeText() {
   return "Расписание ЧКТ\n\n" +
     "Выбери группу, и покажу, что идёт сейчас, сколько осталось и что дальше. Расписание открывается кнопкой, данные с сайта техникума.\n\n" +
-    "Напоминание придёт за 15 минут до пары, а утром в 7:30 — сводка на день. Каждое можно выключить.";
+    "Напоминание придёт за 15 минут до пары, а утром в 7:30 — сводка на день. Когда выложат новое расписание или поменяют пары, пришлю сообщение с изменениями. Каждое можно выключить.";
 }
 
 function settingsText(u) {
@@ -126,7 +128,8 @@ function settingsText(u) {
   return "Настройки\n\n" +
     "Группа: " + g + "\n" +
     "Напоминания за 15 минут: " + (u && u.remind ? "вкл" : "выкл") + "\n" +
-    "Сводка в 7:30: " + (u && u.digest ? "вкл" : "выкл");
+    "Сводка в 7:30: " + (u && u.digest ? "вкл" : "выкл") + "\n" +
+    "Новое расписание: " + (u && u.notify ? "вкл" : "выкл");
 }
 
 function settingsKb(u) {
@@ -139,6 +142,7 @@ function settingsKb(u) {
         { text: "Напоминания: " + (u && u.remind ? "вкл" : "выкл"), callback_data: "remind" },
         { text: "Сводка: " + (u && u.digest ? "вкл" : "выкл"), callback_data: "digest" },
       ],
+      [{ text: "Новое расписание: " + (u && u.notify ? "вкл" : "выкл"), callback_data: "notify" }],
     ],
   };
 }
@@ -207,7 +211,7 @@ async function onMessage(env, msg) {
   }
 
   if (cmd === "/stop") {
-    await env.DB.prepare("UPDATE users SET remind = 0, digest = 0 WHERE chat_id = ?").bind(chatId).run();
+    await env.DB.prepare("UPDATE users SET remind = 0, digest = 0, notify = 0 WHERE chat_id = ?").bind(chatId).run();
     const u = await getUser(env, chatId);
     await say(env, chatId, "Уведомления выключены. Включить обратно можно в настройках.", settingsKb(u));
     return;
@@ -217,6 +221,7 @@ async function onMessage(env, msg) {
     await env.DB.prepare("DELETE FROM users WHERE chat_id = ?").bind(chatId).run();
     await env.DB.prepare("DELETE FROM digest_sent WHERE chat_id = ?").bind(chatId).run();
     await env.DB.prepare("DELETE FROM reminded WHERE chat_id = ?").bind(chatId).run();
+    await env.DB.prepare("DELETE FROM announce_sent WHERE chat_id = ?").bind(chatId).run();
     await say(env, chatId, "Удалил твои данные. Если захочешь снова, нажми Start.");
     return;
   }
@@ -266,7 +271,7 @@ async function onCallback(env, cb) {
     return;
   }
 
-  if (data === "remind" || data === "digest") {
+  if (data === "remind" || data === "digest" || data === "notify") {
     const u = await getUser(env, chatId);
     if (!u) return;
     if (!u.grp) {
@@ -274,7 +279,7 @@ async function onCallback(env, cb) {
       await say(env, chatId, "Сначала выбери группу:", p.kb);
       return;
     }
-    const field = data === "remind" ? "remind" : "digest";
+    const field = data === "remind" ? "remind" : data === "digest" ? "digest" : "notify";
     await env.DB.prepare("UPDATE users SET " + field + " = ? WHERE chat_id = ?").bind(u[field] ? 0 : 1, chatId).run();
     const fresh = await getUser(env, chatId);
     const text = settingsText(fresh);
@@ -290,6 +295,70 @@ async function onCallback(env, cb) {
   }
 }
 
+/* ---------- крон: уведомление о новом расписании ---------- */
+
+async function runAnnounce(env) {
+  const raw = await meta(env, "announce_queue");
+  if (!raw) return 0;
+
+  let q = null;
+  try { q = JSON.parse(raw); } catch (e) {}
+  if (!q || !q.id || !Array.isArray(q.groups) || !q.groups.length) {
+    await setMeta(env, "announce_queue", "");
+    return 0;
+  }
+
+  const marks = q.groups.map(() => "?").join(",");
+  const due = (await env.DB.prepare(
+    "SELECT u.chat_id, u.grp FROM users u WHERE u.notify = 1 AND u.grp IN (" + marks + ") " +
+    "AND NOT EXISTS (SELECT 1 FROM announce_sent a WHERE a.chat_id = u.chat_id AND a.announce_id = ?) " +
+    "ORDER BY u.chat_id LIMIT 25"
+  ).bind(...q.groups, q.id).all()).results;
+
+  const cache = new Map();
+  const done = [];
+  let sent = 0;
+  for (const u of due) {
+    let texts = cache.get(u.grp);
+    if (!texts) {
+      texts = buildMessages(q.entries || [], u.grp);
+      cache.set(u.grp, texts);
+    }
+    if (!texts.length) { done.push(u.chat_id); continue; }
+
+    let ok = true;
+    for (const t of texts) {
+      const r = await say(env, u.chat_id, t, appButton());
+      if (r && r.ok) continue;
+      const code = r && r.error_code;
+      if (code === 400 || code === 403) continue; // заблокировал бота, повторять бессмысленно
+      ok = false;
+      break;
+    }
+    if (ok) { done.push(u.chat_id); sent++; }
+  }
+
+  if (done.length) {
+    await env.DB.batch(done.map((c) =>
+      env.DB.prepare("INSERT OR IGNORE INTO announce_sent (chat_id, announce_id) VALUES (?, ?)").bind(c, q.id)
+    ));
+  }
+
+  const left = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM users u WHERE u.notify = 1 AND u.grp IN (" + marks + ") " +
+    "AND NOT EXISTS (SELECT 1 FROM announce_sent a WHERE a.chat_id = u.chat_id AND a.announce_id = ?)"
+  ).bind(...q.groups, q.id).first();
+
+  q.sent = (q.sent || 0) + sent;
+  if (!left || !Number(left.n)) {
+    await setMeta(env, "announce_queue", "");
+    await setMeta(env, "last_announce", q.at + ", групп " + q.groups.length + ", отправлено " + q.sent);
+  } else {
+    await setMeta(env, "announce_queue", JSON.stringify(q));
+  }
+  return sent;
+}
+
 /* ---------- крон: напоминания и сводка ---------- */
 
 async function runCron(env) {
@@ -302,7 +371,7 @@ async function runCron(env) {
 
   const day = (sched.days || []).find((d) => d.date === lp.date) || null;
   const rows = (await env.DB.prepare("SELECT chat_id, grp, remind, digest FROM users WHERE grp IS NOT NULL").all()).results;
-  let sent = 0;
+  let sent = await runAnnounce(env);
 
   if (day) {
     const doneRows = (await env.DB.prepare("SELECT chat_id, n FROM reminded WHERE day = ?").bind(lp.date).all()).results;
@@ -405,8 +474,9 @@ async function gh(env, path, method, body) {
   return { status: r.status, data: data };
 }
 
-async function publishSchedule(env, payload) {
+async function publishSchedule(env, payload, opts) {
   const lp = localNow();
+  const dry = !!(opts && opts.dry);
   const days = payload && payload.days;
   if (!Array.isArray(days) || days.length < 2) return { ok: false, error: "дней меньше двух" };
   for (const d of days) {
@@ -418,7 +488,7 @@ async function publishSchedule(env, payload) {
   const h = await hashDays(days);
   const stored = await meta(env, "days_hash");
   const parts = stored.split(" ");
-  if (parts[0] === h && Date.now() - Number(parts[1] || 0) < 3600 * 1000) {
+  if (!dry && parts[0] === h && Date.now() - Number(parts[1] || 0) < 3600 * 1000) {
     await setMeta(env, "last_build", lp.date + " " + lp.hhmm + " без изменений");
     return { ok: true, changed: false };
   }
@@ -428,6 +498,16 @@ async function publishSchedule(env, payload) {
     const r = await fetch(APP_URL + FILE + "?t=" + Date.now(), { cf: { cacheTtl: 0 } });
     if (r.ok) current = await r.json();
   } catch (e) {}
+
+  if (dry) {
+    const entries = diffDays((current && current.days) || [], days);
+    return {
+      ok: true, dry: true, changed: entries.length > 0,
+      entries: entries.map((e) => ({ date: e.date, added: e.added, groups: e.groups })),
+      preview: opts.group ? buildMessages(entries, opts.group) : [],
+    };
+  }
+
   if (current && JSON.stringify(current.days) === JSON.stringify(days)) {
     await setMeta(env, "days_hash", h + " " + Date.now());
     await setMeta(env, "last_build", lp.date + " " + lp.hhmm + " без изменений");
@@ -455,7 +535,20 @@ async function publishSchedule(env, payload) {
   }
   await setMeta(env, "days_hash", h + " " + Date.now());
   await setMeta(env, "last_build", lp.date + " " + lp.hhmm + " опубликовано, дней " + days.length);
-  return { ok: true, changed: true, commit: put.data && put.data.commit && put.data.commit.sha };
+
+  // ставим в очередь уведомление об изменениях, рассылает ежеминутный крон
+  const entries = (current && Array.isArray(current.days) ? diffDays(current.days, days) : [])
+    .filter((e) => e.date >= lp.date);
+  if (entries.length) {
+    await setMeta(env, "announce_queue", JSON.stringify({
+      id: String(Date.now()),
+      at: lp.date + " " + lp.hhmm,
+      entries,
+      groups: affectedGroups(entries),
+      sent: 0,
+    }));
+  }
+  return { ok: true, changed: true, announced: entries.length > 0, commit: put.data && put.data.commit && put.data.commit.sha };
 }
 
 /* ---------- админка ---------- */
@@ -478,6 +571,7 @@ async function adminPage(env) {
   const withGroup = await one("SELECT COUNT(*) AS n FROM users WHERE grp IS NOT NULL");
   const remindOn = await one("SELECT COUNT(*) AS n FROM users WHERE remind = 1 AND grp IS NOT NULL");
   const digestOn = await one("SELECT COUNT(*) AS n FROM users WHERE digest = 1 AND grp IS NOT NULL");
+  const notifyOn = await one("SELECT COUNT(*) AS n FROM users WHERE notify = 1 AND grp IS NOT NULL");
   const activeToday = await one("SELECT COUNT(*) AS n FROM users WHERE last_seen = ?", lp.date);
   const activeWeek = await one("SELECT COUNT(*) AS n FROM users WHERE last_seen >= ?", weekAgo);
   const pingsToday = await one("SELECT COALESCE(SUM(n), 0) AS n FROM pings WHERE day = ?", lp.date);
@@ -486,6 +580,7 @@ async function adminPage(env) {
   const topBot = await many("SELECT grp, COUNT(*) AS n FROM users WHERE grp IS NOT NULL GROUP BY grp ORDER BY n DESC LIMIT 12");
   const lastCron = await meta(env, "last_cron");
   const lastBuild = await meta(env, "last_build");
+  const lastAnnounce = await meta(env, "last_announce");
 
   let scheduleStamp = "нет данных";
   try {
@@ -525,6 +620,7 @@ tr:first-child td,tr:first-child th{border-top:0}
 </style></head><body><div class="wrap">
 <h1>Расписание ЧКТ</h1>
 <p class="muted">данные обновлены: ${esc(scheduleStamp)} · крон: ${esc(lastCron || "ещё не запускался")} · сборка расписания: ${esc(lastBuild || "ещё не было")}</p>
+<p class="muted">рассылка о новом расписании: ${esc(lastAnnounce || "ещё не было")}</p>
 <div class="cards">
 <div class="card"><b>${total}</b><span>пользователей бота</span></div>
 <div class="card"><b>${withGroup}</b><span>выбрали группу</span></div>
@@ -534,6 +630,7 @@ tr:first-child td,tr:first-child th{border-top:0}
 <div class="card"><b>${pingsWeek}</b><span>заходов за 7 дней</span></div>
 <div class="card"><b>${remindOn}</b><span>с напоминаниями</span></div>
 <div class="card"><b>${digestOn}</b><span>со сводкой утром</span></div>
+<div class="card"><b>${notifyOn}</b><span>с уведомлением о расписании</span></div>
 </div>
 <section><h2>Группы в приложении, 7 дней</h2>${rows(topApp)}</section>
 <section><h2>Группы у бота</h2>${rows(topBot)}</section>
@@ -629,7 +726,10 @@ export default {
           status: 400, headers: { "content-type": "application/json" },
         });
       }
-      const out = await publishSchedule(env, payload);
+      const out = await publishSchedule(env, payload, {
+        dry: url.searchParams.get("dry") === "1",
+        group: url.searchParams.get("group") || "",
+      });
       return new Response(JSON.stringify(out), {
         status: out.ok ? 200 : 400,
         headers: { "content-type": "application/json" },
