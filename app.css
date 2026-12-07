@@ -966,6 +966,59 @@ html[data-screen="today"] .bar:not(.is-scrolled) .bar__big { font-size: 20px; }
 .card--about .link { display: block; margin-bottom: 8px; }
 .card--about .link:last-of-type { margin-bottom: 10px; }
 
+/* ---------- что нового ---------- */
+
+.news {
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.news__head {
+  margin-bottom: 6px;
+  font-size: 10.5px;
+  letter-spacing: .11em;
+  text-transform: uppercase;
+  color: var(--muted);
+  font-weight: 620;
+}
+
+.news ul { margin: 0; padding: 0 0 0 15px; font-size: 12.5px; line-height: 1.45; }
+.news li { margin: 0 0 4px; }
+.news li:last-child { margin-bottom: 0; }
+
+.news__v { margin: 10px 0 4px; font-size: 11.5px; color: var(--muted); }
+.news__v:first-child { margin-top: 0; }
+
+.sheet--news { max-height: 82vh; }
+
+.news-body {
+  padding: 0 14px 4px;
+  overflow-y: auto;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.news-body ul { margin: 6px 0 0; padding-left: 18px; }
+.news-body li { margin: 0 0 9px; }
+.news-body .news__v { margin: 14px 0 4px; font-size: 12px; }
+.news-body .news__v:first-child { margin-top: 0; }
+
+.news-ok {
+  display: block;
+  width: calc(100% - 28px);
+  margin: 12px 14px 16px;
+  padding: 13px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 .tiny--ver { opacity: .7; }
 
 .themes {

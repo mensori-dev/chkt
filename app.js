@@ -369,6 +369,67 @@ function renderSnow() {
   box.innerHTML = html;
 }
 
+/* ---------- что нового ---------- */
+
+let changelog = null;
+
+async function loadChangelog() {
+  try {
+    const r = await fetch("changelog.json?t=" + Date.now(), { cache: "no-store" });
+    if (!r.ok) return null;
+    return await r.json();
+  } catch (e) {
+    return null;
+  }
+}
+
+function fmtDayMonth(iso) {
+  if (!iso) return "";
+  const d = new Date(iso + "T12:00:00");
+  if (isNaN(d.getTime())) return iso;
+  return d.getDate() + " " + MONTHS_GEN[d.getMonth()];
+}
+
+function newsHtml(entries, limit) {
+  return (entries || []).slice(0, limit).map((e) =>
+    '<div class="news__v">' + esc(e.v) + (e.date ? " · " + esc(fmtDayMonth(e.date)) : "") + "</div>" +
+    "<ul>" + (e.items || []).map((i) => "<li>" + esc(i) + "</li>").join("") + "</ul>"
+  ).join("");
+}
+
+function renderNews() {
+  const box = $("newsBox");
+  if (!box) return;
+  if (!changelog || !Array.isArray(changelog.entries) || !changelog.entries.length) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  $("newsList").innerHTML = newsHtml(changelog.entries, 2);
+  if (changelog.current) $("appVer").textContent = "версия " + changelog.current;
+}
+
+function markNewsSeen() {
+  if (!changelog || !changelog.current) return;
+  try { localStorage.setItem("chkt.seen.v", changelog.current); } catch (e) {}
+}
+
+function openNewsSheet() {
+  if (!changelog || !changelog.entries || !changelog.entries.length) return;
+  const entry = changelog.entries.find((e) => e.v === changelog.current) || changelog.entries[0];
+  $("newsBody").innerHTML = newsHtml([entry], 1);
+  showSheetSoft($("newsSheet"));
+}
+
+function maybeShowNews() {
+  if (!changelog || !changelog.current) return;
+  let seen = null;
+  try { seen = localStorage.getItem("chkt.seen.v"); } catch (e) {}
+  if (!seen) { markNewsSeen(); return; }
+  if (seen === changelog.current) return;
+  setTimeout(openNewsSheet, 900);
+}
+
 function esc(s) {
   return String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1118,6 +1179,9 @@ function bind() {
   $("shareToday").addEventListener("click", () => shareSchedule(isoToday()));
   $("shareTomorrow").addEventListener("click", () => shareSchedule(isoPlus(1)));
   $("addCalendar").addEventListener("click", addToCalendar);
+  $("newsClose").addEventListener("click", () => $("newsSheet").close());
+  $("newsOk").addEventListener("click", () => $("newsSheet").close());
+  $("newsSheet").addEventListener("close", markNewsSeen);
   $("groupChange").addEventListener("click", openGroups);
 
   document.querySelectorAll(".page").forEach((p) => {
@@ -1160,6 +1224,9 @@ async function start() {
   hideSplash();
   if (!ok) return;
 
+  changelog = await loadChangelog();
+  renderNews();
+
   const groups = allGroups();
   const saved = localStorage.getItem("chkt.group");
   const fromUrl = new URLSearchParams(location.search).get("g");
@@ -1183,6 +1250,7 @@ async function start() {
   renderWeek(false);
   renderCalls();
   renderMore();
+  maybeShowNews();
   tickHero();
   setInterval(tickHero, 1000);
   goToInitial(screenParam && SCREENS.includes(screenParam) ? screenParam : "today");

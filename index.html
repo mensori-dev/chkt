@@ -7,7 +7,7 @@
 <meta name="theme-color" content="#f7f6f3">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231f6b4f'/%3E%3Cpath d='M9 13h14M9 18h14M9 23h9' stroke='%23fff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="fonts.css">
-<link rel="stylesheet" href="app.css?v=11">
+<link rel="stylesheet" href="app.css?v=12">
 <script src="telegram-web-app.js" onload="window.__onTgScript&&window.__onTgScript()"></script>
 </head>
 <body>
@@ -148,13 +148,17 @@
       <div class="card card--about">
         <div class="card__title">О приложении</div>
         <p>Расписание Чебоксарского кооперативного техникума. Данные берутся с официального сайта и собираются из тех же файлов, что выкладывает учебная часть.</p>
+        <div class="news" id="newsBox" hidden>
+          <div class="news__head">Что нового</div>
+          <div id="newsList"></div>
+        </div>
         <p class="tiny" id="dataStamp"></p>
         <p class="tiny">Анонимная статистика: группа и факт запуска приложения, без имён и телефонов.</p>
         <a class="link" href="https://t.me/mensorip" target="_blank" rel="noopener">написать мне · @mensorip</a>
         <a class="link" href="https://t.tb.ru/pm_short/88vom2l1UZH" target="_blank" rel="noopener">сказать спасибо деньгами</a>
         <p class="tiny">Перевод через Т-Банк, если он у тебя есть. Это не обязательно, приложение бесплатное и без рекламы.</p>
         <p class="tiny">Неофициальное приложение. При расхождении верить сайту и учебной части.</p>
-        <p class="tiny tiny--ver" id="appVer">версия 1.1</p>
+        <p class="tiny tiny--ver" id="appVer">версия 1.2</p>
       </div>
     </section>
 
@@ -208,7 +212,18 @@
     </div>
   </dialog>
 
+  <dialog class="sheet sheet--news" id="newsSheet" tabindex="-1" aria-labelledby="newsTitle">
+    <div class="sheet__top">
+      <div class="lesson-n" id="newsTitle">Что нового</div>
+      <button class="close" type="button" id="newsClose" aria-label="Закрыть">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+    <div class="news-body" id="newsBody"></div>
+    <button type="button" class="news-ok" id="newsOk">Понятно</button>
+  </dialog>
+
 </div>
-<script src="app.js?v=11"></script>
+<script src="app.js?v=12"></script>
 </body>
 </html>

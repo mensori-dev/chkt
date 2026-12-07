@@ -75,6 +75,16 @@ async function getSchedule() {
   }
 }
 
+async function getChangelog() {
+  try {
+    const r = await fetch(APP_URL + "changelog.json?t=" + Date.now(), { cf: { cacheTtl: 300 } });
+    if (!r.ok) return null;
+    return await r.json();
+  } catch (e) {
+    return null;
+  }
+}
+
 function roomOf(l) {
   const r = (l.room || "").trim();
   return r && r !== "-" && r !== "—" ? r : "";
@@ -132,25 +142,53 @@ function welcomeText() {
 
 function settingsText(u) {
   const g = u && u.grp ? u.grp : "не выбрана";
+  const n = notifCount(u);
   return "Настройки\n\n" +
     "Группа: " + g + "\n" +
-    "Напоминания за 15 минут: " + (u && u.remind ? "вкл" : "выкл") + "\n" +
-    "Сводка в 7:30: " + (u && u.digest ? "вкл" : "выкл") + "\n" +
-    "Новое расписание: " + (u && u.notify ? "вкл" : "выкл");
+    "Уведомления: " + n + " из 3" + (n === 3 ? ", все включены" : n === 0 ? ", все выключены" : "");
+}
+
+function notifCount(u) {
+  return u ? (u.remind ? 1 : 0) + (u.digest ? 1 : 0) + (u.notify ? 1 : 0) : 0;
+}
+
+function notifText(u) {
+  return "Уведомления\n\n" +
+    "Напоминание за 15 минут: " + (u && u.remind ? "вкл" : "выкл") + "\n" +
+    "Сводка утром в 7:30: " + (u && u.digest ? "вкл" : "выкл") + "\n" +
+    "Новое расписание и замены: " + (u && u.notify ? "вкл" : "выкл") + "\n\n" +
+    "Можно включать и выключать по одному.";
+}
+
+function notifKb(u) {
+  const all = notifCount(u) === 3;
+  return {
+    inline_keyboard: [
+      [{ text: "Напоминания: " + (u && u.remind ? "вкл" : "выкл"), callback_data: "remind" }],
+      [{ text: "Сводка: " + (u && u.digest ? "вкл" : "выкл"), callback_data: "digest" }],
+      [{ text: "Новое расписание: " + (u && u.notify ? "вкл" : "выкл"), callback_data: "notify" }],
+      [{ text: all ? "Выключить всё" : "Включить всё", callback_data: all ? "notif_off" : "notif_on" }],
+      [{ text: "Назад", callback_data: "menu" }],
+    ],
+  };
 }
 
 function settingsKb(u) {
   const g = u && u.grp ? u.grp : "не выбрана";
+  const n = notifCount(u);
   return {
     inline_keyboard: [
       [{ text: "Открыть расписание", web_app: { url: APP_URL } }],
-      [{ text: "Группа: " + g, callback_data: "gp" }],
       [
-        { text: "Напоминания: " + (u && u.remind ? "вкл" : "выкл"), callback_data: "remind" },
-        { text: "Сводка: " + (u && u.digest ? "вкл" : "выкл"), callback_data: "digest" },
+        { text: "На сегодня", callback_data: "day:today" },
+        { text: "На завтра", callback_data: "day:tomorrow" },
       ],
-      [{ text: "Новое расписание: " + (u && u.notify ? "вкл" : "выкл"), callback_data: "notify" }],
-      [{ text: "Поделиться расписанием", callback_data: "share" }],
+      [{ text: "Группа: " + g, callback_data: "gp" }],
+      [{ text: "Уведомления · " + n + " из 3", callback_data: "notif" }],
+      [
+        { text: "Поделиться расписанием", callback_data: "share" },
+        { text: "Что нового", callback_data: "news" },
+      ],
       [{ text: "Сказать спасибо автору", url: AUTHOR }],
     ],
   };
@@ -222,7 +260,7 @@ async function onMessage(env, msg) {
   if (cmd === "/stop") {
     await env.DB.prepare("UPDATE users SET remind = 0, digest = 0, notify = 0 WHERE chat_id = ?").bind(chatId).run();
     const u = await getUser(env, chatId);
-    await say(env, chatId, "Уведомления выключены. Включить обратно можно в настройках.", settingsKb(u));
+    await say(env, chatId, notifText(u), notifKb(u));
     return;
   }
 
@@ -280,7 +318,7 @@ async function onCallback(env, cb) {
     return;
   }
 
-  if (data === "share") {
+  if (data === "share" || data === "day:today" || data === "day:tomorrow") {
     const u = await getUser(env, chatId);
     if (!u || !u.grp) {
       const p = await pickerKb(env, null);
@@ -288,33 +326,74 @@ async function onCallback(env, cb) {
       return;
     }
     const lp = localNow();
+    let date = lp.date;
+    if (data === "day:tomorrow") {
+      const d = new Date(lp.date + "T12:00:00Z");
+      d.setUTCDate(d.getUTCDate() + 1);
+      date = d.toISOString().slice(0, 10);
+    }
     const sched = await getSchedule();
-    const day = ((sched && sched.days) || []).find((d) => d.date === lp.date);
+    const day = ((sched && sched.days) || []).find((d) => d.date === date);
     const lessons = ((day && day.groups[u.grp]) || []).filter((l) => l.n > 0);
     const url = APP_URL + "?g=" + encodeURIComponent(u.grp);
-    const text = lessons.length
-      ? "Расписание ЧКТ · " + u.grp + " · сегодня, " + fmtDay(day.date) + ":\n" +
-        lessons.map((l) => l.n + ". " + l.time + " " + l.subject +
-          (roomOf(l) ? ", каб. " + roomOf(l) : "")).join("\n") +
-        "\n\nПриложение: " + url
-      : "На сегодня расписания пока нет.\n\nПриложение: " + url;
+    const lines = lessons.map((l) => l.n + ". " + l.time + " " + l.subject +
+      (roomOf(l) ? ", каб. " + roomOf(l) : "")).join("\n");
+
+    let text;
+    if (!day) {
+      const when = data === "day:tomorrow" ? "На завтра" : "На сегодня";
+      text = when + " расписания пока нет.\n\nПриложение: " + url;
+    } else if (!lessons.length) {
+      const when = data === "day:tomorrow" ? "Завтра" : "Сегодня";
+      text = when + ", " + fmtDay(date) + ": пар нет.\n\nПриложение: " + url;
+    } else if (data === "share") {
+      text = "Расписание ЧКТ · " + u.grp + " · сегодня, " + fmtDay(date) + ":\n" +
+        lines + "\n\nПриложение: " + url;
+    } else {
+      const when = data === "day:tomorrow" ? "Завтра" : "Сегодня";
+      text = when + ", " + fmtDay(date) + ", " + u.grp + ":\n" + lines + "\n\nПриложение: " + url;
+    }
     await say(env, chatId, text, appButton());
+    return;
+  }
+
+  if (data === "news") {
+    const cl = await getChangelog();
+    if (!cl || !Array.isArray(cl.entries) || !cl.entries.length) {
+      await say(env, chatId, "Не получилось загрузить список изменений. Попробуй позже.");
+      return;
+    }
+    const e = cl.entries.find((x) => x.v === cl.current) || cl.entries[0];
+    const text = "Что нового · " + e.v + (e.date ? " · " + fmtDay(e.date) : "") + "\n\n" +
+      (e.items || []).map((i) => "• " + i).join("\n");
+    await say(env, chatId, text, appButton());
+    return;
+  }
+
+  if (data === "notif") {
+    const u = await getUser(env, chatId);
+    if (!u) return;
+    await say(env, chatId, notifText(u), notifKb(u));
+    return;
+  }
+
+  if (data === "notif_on" || data === "notif_off") {
+    const on = data === "notif_on" ? 1 : 0;
+    await env.DB.prepare("UPDATE users SET remind = ?, digest = ?, notify = ? WHERE chat_id = ?")
+      .bind(on, on, on, chatId).run();
+    const fresh = await getUser(env, chatId);
+    await say(env, chatId, notifText(fresh), notifKb(fresh));
     return;
   }
 
   if (data === "remind" || data === "digest" || data === "notify") {
     const u = await getUser(env, chatId);
     if (!u) return;
-    if (!u.grp) {
-      const p = await pickerKb(env, null);
-      await say(env, chatId, "Сначала выбери группу:", p.kb);
-      return;
-    }
     const field = data === "remind" ? "remind" : data === "digest" ? "digest" : "notify";
     await env.DB.prepare("UPDATE users SET " + field + " = ? WHERE chat_id = ?").bind(u[field] ? 0 : 1, chatId).run();
     const fresh = await getUser(env, chatId);
-    const text = settingsText(fresh);
-    const kb = settingsKb(fresh);
+    const text = notifText(fresh);
+    const kb = notifKb(fresh);
     if (cb.message && cb.message.message_id) {
       const r = await tg(env, "editMessageText", {
         chat_id: chatId, message_id: cb.message.message_id, text, reply_markup: kb,
@@ -422,6 +501,74 @@ async function runAnnounce(env) {
   return sent;
 }
 
+/* ---------- крон: рассылка релиза ---------- */
+
+async function queueRelease(env, version) {
+  const cl = await getChangelog();
+  if (!cl || !Array.isArray(cl.entries) || !cl.entries.length) {
+    return { ok: false, error: "нет changelog" };
+  }
+  const v = version || cl.current;
+  const e = cl.entries.find((x) => x.v === v);
+  if (!e) return { ok: false, error: "нет версии " + v };
+  if (await meta(env, "release_sent:" + v)) return { ok: true, skipped: true, version: v };
+
+  const lp = localNow();
+  const text = "Что нового · " + v + "\n\n" + (e.items || []).map((i) => "• " + i).join("\n");
+  await setMeta(env, "release_queue", JSON.stringify({
+    id: "release:" + v, v, at: lp.date + " " + lp.hhmm, text, sent: 0,
+  }));
+  return { ok: true, queued: true, version: v };
+}
+
+async function runRelease(env) {
+  const raw = await meta(env, "release_queue");
+  if (!raw) return 0;
+
+  let q = null;
+  try { q = JSON.parse(raw); } catch (e) {}
+  if (!q || !q.id || !q.text) {
+    await setMeta(env, "release_queue", "");
+    return 0;
+  }
+
+  const due = (await env.DB.prepare(
+    "SELECT chat_id FROM users u WHERE u.notify = 1 " +
+    "AND NOT EXISTS (SELECT 1 FROM announce_sent a WHERE a.chat_id = u.chat_id AND a.announce_id = ?) " +
+    "ORDER BY chat_id LIMIT 25"
+  ).bind(q.id).all()).results;
+
+  const done = [];
+  let sent = 0;
+  for (const u of due) {
+    const r = await say(env, u.chat_id, q.text, appButton());
+    if (r && r.ok) { done.push(u.chat_id); sent++; }
+    else if (r && (r.error_code === 400 || r.error_code === 403)) done.push(u.chat_id);
+    else break;
+  }
+
+  if (done.length) {
+    await env.DB.batch(done.map((c) =>
+      env.DB.prepare("INSERT OR IGNORE INTO announce_sent (chat_id, announce_id) VALUES (?, ?)").bind(c, q.id)
+    ));
+  }
+
+  const left = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM users u WHERE u.notify = 1 " +
+    "AND NOT EXISTS (SELECT 1 FROM announce_sent a WHERE a.chat_id = u.chat_id AND a.announce_id = ?)"
+  ).bind(q.id).first();
+
+  q.sent = (q.sent || 0) + sent;
+  if (!left || !Number(left.n)) {
+    await setMeta(env, "release_queue", "");
+    await setMeta(env, "release_sent:" + q.v, String(q.sent));
+    await setMeta(env, "last_release", q.v + ", " + q.at + ", отправлено " + q.sent);
+  } else {
+    await setMeta(env, "release_queue", JSON.stringify(q));
+  }
+  return sent;
+}
+
 /* ---------- крон: напоминания и сводка ---------- */
 
 async function runCron(env) {
@@ -435,7 +582,8 @@ async function runCron(env) {
   const day = (sched.days || []).find((d) => d.date === lp.date) || null;
   await watchSchedule(env, sched, lp);
   const rows = (await env.DB.prepare("SELECT chat_id, grp, remind, digest FROM users WHERE grp IS NOT NULL").all()).results;
-  let sent = await runAnnounce(env);
+  let sent = await runRelease(env);
+  sent += await runAnnounce(env);
 
   if (day) {
     const doneRows = (await env.DB.prepare("SELECT chat_id, n FROM reminded WHERE day = ?").bind(lp.date).all()).results;
@@ -664,6 +812,10 @@ async function adminPage(env) {
   const lastCron = await meta(env, "last_cron");
   const lastBuild = await meta(env, "last_build");
   const lastAnnounce = await meta(env, "last_announce");
+  const lastRelease = await meta(env, "last_release");
+  const cl = await getChangelog();
+  const curVersion = cl && cl.current ? cl.current : "";
+  const releaseSent = curVersion ? await meta(env, "release_sent:" + curVersion) : "";
 
   let scheduleStamp = "нет данных";
   try {
@@ -700,10 +852,12 @@ td,th{padding:6px 4px;border-top:1px solid #eeeae2}
 tr:first-child td,tr:first-child th{border-top:0}
 .num{text-align:right;position:relative}
 .bar{position:absolute;left:0;bottom:2px;height:2px;background:#1f6b4f;border-radius:2px;opacity:.5}
+.rel{display:inline-block;margin:2px 0 8px;padding:9px 14px;border-radius:10px;background:#1f6b4f;color:#fff;text-decoration:none;font-size:14px}
 </style></head><body><div class="wrap">
 <h1>Расписание ЧКТ</h1>
 <p class="muted">данные обновлены: ${esc(scheduleStamp)} · крон: ${esc(lastCron || "ещё не запускался")} · сборка расписания: ${esc(lastBuild || "ещё не было")}</p>
 <p class="muted">рассылка о новом расписании: ${esc(lastAnnounce || "ещё не было")}</p>
+<p class="muted">релиз: ${esc(lastRelease || "ещё не рассылали")}${curVersion ? " · версия " + esc(curVersion) : ""}</p>
 <div class="cards">
 <div class="card"><b>${total}</b><span>пользователей бота</span></div>
 <div class="card"><b>${withGroup}</b><span>выбрали группу</span></div>
@@ -716,6 +870,7 @@ tr:first-child td,tr:first-child th{border-top:0}
 <div class="card"><b>${notifyOn}</b><span>с уведомлением о расписании</span></div>
 </div>
 <section><h2>Группы в приложении, 7 дней</h2>${rows(topApp)}</section>
+${curVersion && !releaseSent ? '<section><h2>версия ' + esc(curVersion) + '</h2><a class="rel" href="/release?key=' + encodeURIComponent(env.ADMIN_KEY) + "&v=" + encodeURIComponent(curVersion) + '">разослать «что нового»</a><p class="muted">уйдёт тем, у кого включено «новое расписание». Один раз на версию.</p></section>' : ""}
 <section><h2>Группы у бота</h2>${rows(topBot)}</section>
 </div></body></html>`;
 }
@@ -780,6 +935,16 @@ export default {
       }
       return new Response(await adminPage(env), {
         headers: { "content-type": "text/html; charset=utf-8", "x-robots-tag": "noindex" },
+      });
+    }
+
+    if (url.pathname === "/release") {
+      if (!env.ADMIN_KEY || url.searchParams.get("key") !== env.ADMIN_KEY) {
+        return new Response("forbidden", { status: 403 });
+      }
+      const out = await queueRelease(env, url.searchParams.get("v") || "");
+      return new Response(JSON.stringify(out), {
+        headers: { "content-type": "application/json" },
       });
     }
 

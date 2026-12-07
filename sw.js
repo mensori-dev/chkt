@@ -1,5 +1,5 @@
 const CACHE = "chkt-v4";
-const ASSETS = ["./", "index.html", "app.css", "app.js", "fonts.css", "telegram-web-app.js", "schedule.json"];
+const ASSETS = ["./", "index.html", "app.css", "app.js", "fonts.css", "telegram-web-app.js", "schedule.json", "changelog.json"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(
