@@ -39,5 +39,23 @@ CREATE TABLE IF NOT EXISTS announce_sent (
   PRIMARY KEY (chat_id, announce_id)
 );
 
+CREATE TABLE IF NOT EXISTS app_users (
+  uid TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  grp TEXT,
+  created TEXT,
+  last_seen TEXT
+);
+
+CREATE TABLE IF NOT EXISTS app_visits (
+  uid TEXT NOT NULL,
+  day TEXT NOT NULL,
+  grp TEXT,
+  PRIMARY KEY (uid, day)
+);
+
 CREATE INDEX IF NOT EXISTS idx_users_last_seen ON users(last_seen);
 CREATE INDEX IF NOT EXISTS idx_pings_day ON pings(day);
+CREATE INDEX IF NOT EXISTS idx_app_users_grp ON app_users(grp);
+CREATE INDEX IF NOT EXISTS idx_app_users_last_seen ON app_users(last_seen);
+CREATE INDEX IF NOT EXISTS idx_app_visits_day ON app_visits(day);

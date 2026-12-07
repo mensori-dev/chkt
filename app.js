@@ -18,6 +18,7 @@ const CACHE_KEY = "chkt.cache.v1";
 const state = {
   data: null,
   group: null,
+  chosenGroup: null,
   screen: "today",
   weekDate: null,
   offline: false,
@@ -42,6 +43,40 @@ const $ = (id) => document.getElementById(id);
 
 function getTg() {
   return window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+}
+
+const VISIT_URL = "https://chkt-bot.clownhaise.workers.dev/visit";
+const DEVICE_KEY = "chkt.uid.v1";
+
+function deviceId() {
+  try {
+    let id = localStorage.getItem(DEVICE_KEY);
+    if (!id) {
+      id = window.crypto && crypto.randomUUID
+        ? crypto.randomUUID()
+        : String(Date.now()) + Math.random().toString(16).slice(2);
+      localStorage.setItem(DEVICE_KEY, id);
+    }
+    return id;
+  } catch (e) {
+    return "";
+  }
+}
+
+function sendVisit() {
+  const t = getTg();
+  const body = new URLSearchParams();
+  if (t && t.initData) body.set("initData", t.initData);
+  else {
+    const id = deviceId();
+    if (!id) return;
+    body.set("device", id);
+  }
+  if (state.chosenGroup) {
+    body.set("group", state.chosenGroup);
+    body.set("chosen", "1");
+  }
+  fetch(VISIT_URL, { method: "POST", body, keepalive: true }).catch(() => {});
 }
 
 function haptic(kind) {
@@ -831,6 +866,7 @@ function paintGroups(q) {
 
 function pickGroup(g) {
   state.group = g;
+  state.chosenGroup = g;
   localStorage.setItem("chkt.group", g);
   $("groupValue").textContent = g;
   $("groupSheet").close();
@@ -838,6 +874,7 @@ function pickGroup(g) {
   renderToday(false);
   renderWeek(false);
   renderMore();
+  sendVisit();
 }
 
 /* ---------- карточка пары ---------- */
@@ -1230,19 +1267,13 @@ async function start() {
   const groups = allGroups();
   const saved = localStorage.getItem("chkt.group");
   const fromUrl = new URLSearchParams(location.search).get("g");
+  state.chosenGroup = saved && groups.includes(saved) ? saved : null;
   if (fromUrl && groups.includes(fromUrl)) state.group = fromUrl;
   else if (saved && groups.includes(saved)) state.group = saved;
   else state.group = groups.includes("Ю-11") ? "Ю-11" : groups[0];
   $("groupValue").textContent = state.group;
 
-  try {
-    const pingKey = "chkt.ping.v1";
-    if (localStorage.getItem(pingKey) !== isoToday()) {
-      localStorage.setItem(pingKey, isoToday());
-      fetch("https://chkt-bot.clownhaise.workers.dev/ping?g=" + encodeURIComponent(state.group),
-        { keepalive: true }).catch(() => {});
-    }
-  } catch (e) {}
+  sendVisit();
 
   const screenParam = new URLSearchParams(location.search).get("s");
   state.screen = "today";

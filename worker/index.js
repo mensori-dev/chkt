@@ -109,6 +109,99 @@ function plural(n, one, few, many) {
   return many;
 }
 
+/* ---------- счётчик приложения ---------- */
+
+const encoder = new TextEncoder();
+
+function hex(buf) {
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function hmac(key, msg) {
+  const k = await crypto.subtle.importKey(
+    "raw", typeof key === "string" ? encoder.encode(key) : key,
+    { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
+  );
+  return crypto.subtle.sign("HMAC", k, typeof msg === "string" ? encoder.encode(msg) : msg);
+}
+
+async function initDataUser(initData, botToken) {
+  if (!initData || !botToken) return null;
+  let params;
+  try {
+    params = new URLSearchParams(initData);
+  } catch (e) {
+    return null;
+  }
+  const hash = params.get("hash") || "";
+  if (!hash) return null;
+  params.delete("hash");
+
+  const pairs = [...params.entries()]
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .map(([k, v]) => k + "=" + v);
+  const secret = await hmac("WebAppData", botToken);
+  const sig = hex(await hmac(secret, pairs.join("\n")));
+  if (sig.length !== hash.length) return null;
+  let diff = 0;
+  for (let i = 0; i < sig.length; i++) diff |= sig.charCodeAt(i) ^ hash.charCodeAt(i);
+  if (diff !== 0) return null;
+
+  const authDate = Number(params.get("auth_date") || 0);
+  if (!authDate || Math.abs(Date.now() / 1000 - authDate) > 86400) return null;
+
+  let user = null;
+  try {
+    user = JSON.parse(params.get("user") || "null");
+  } catch (e) {}
+  return user && user.id ? user : null;
+}
+
+function cleanGroup(s) {
+  return String(s || "").replace(/[^\wА-Яа-яЁё-]/g, "").slice(0, 24) || null;
+}
+
+async function recordVisit(env, req) {
+  let body;
+  try {
+    body = new URLSearchParams(await req.text());
+  } catch (e) {
+    return false;
+  }
+
+  const initData = body.get("initData") || "";
+  const user = initData ? await initDataUser(initData, env.BOT_TOKEN) : null;
+  if (initData && !user) return false;
+
+  let uid = "";
+  let kind = "";
+  if (user) {
+    uid = "tg:" + user.id;
+    kind = "tg";
+  } else {
+    const device = (body.get("device") || "").replace(/[^a-z0-9-]/gi, "").slice(0, 40);
+    if (device.length < 8) return false;
+    uid = "web:" + device;
+    kind = "web";
+  }
+
+  const group = body.get("chosen") === "1" ? cleanGroup(body.get("group")) : null;
+  const lp = localNow();
+
+  await env.DB.prepare(
+    "INSERT INTO app_users (uid, kind, grp, created, last_seen) VALUES (?, ?, ?, ?, ?) " +
+    "ON CONFLICT(uid) DO UPDATE SET kind = excluded.kind, last_seen = excluded.last_seen, " +
+    "grp = COALESCE(excluded.grp, app_users.grp)"
+  ).bind(uid, kind, group, lp.date, lp.date).run();
+
+  await env.DB.prepare(
+    "INSERT INTO app_visits (uid, day, grp) VALUES (?, ?, ?) " +
+    "ON CONFLICT(uid, day) DO UPDATE SET grp = COALESCE(excluded.grp, app_visits.grp)"
+  ).bind(uid, lp.date, group).run();
+
+  return true;
+}
+
 /* ---------- база ---------- */
 
 async function touch(env, chatId) {
@@ -269,6 +362,8 @@ async function onMessage(env, msg) {
     await env.DB.prepare("DELETE FROM digest_sent WHERE chat_id = ?").bind(chatId).run();
     await env.DB.prepare("DELETE FROM reminded WHERE chat_id = ?").bind(chatId).run();
     await env.DB.prepare("DELETE FROM announce_sent WHERE chat_id = ?").bind(chatId).run();
+    await env.DB.prepare("DELETE FROM app_users WHERE uid = ?").bind("tg:" + chatId).run();
+    await env.DB.prepare("DELETE FROM app_visits WHERE uid = ?").bind("tg:" + chatId).run();
     await say(env, chatId, "Удалил твои данные. Если захочешь снова, нажми Start.");
     return;
   }
@@ -805,9 +900,13 @@ async function adminPage(env) {
   const notifyOn = await one("SELECT COUNT(*) AS n FROM users WHERE notify = 1 AND grp IS NOT NULL");
   const activeToday = await one("SELECT COUNT(*) AS n FROM users WHERE last_seen = ?", lp.date);
   const activeWeek = await one("SELECT COUNT(*) AS n FROM users WHERE last_seen >= ?", weekAgo);
-  const pingsToday = await one("SELECT COALESCE(SUM(n), 0) AS n FROM pings WHERE day = ?", lp.date);
-  const pingsWeek = await one("SELECT COALESCE(SUM(n), 0) AS n FROM pings WHERE day >= ?", weekAgo);
-  const topApp = await many("SELECT grp, SUM(n) AS n FROM pings WHERE day >= ? GROUP BY grp ORDER BY n DESC LIMIT 12", weekAgo);
+  const appPeople = await one("SELECT COUNT(*) AS n FROM app_users WHERE kind = 'tg'");
+  const appWeb = await one("SELECT COUNT(*) AS n FROM app_users WHERE kind = 'web'");
+  const appToday = await one("SELECT COUNT(DISTINCT uid) AS n FROM app_visits WHERE day = ?", lp.date);
+  const appWeek = await one("SELECT COUNT(DISTINCT uid) AS n FROM app_visits WHERE day >= ?", weekAgo);
+  const appInBot = await one("SELECT COUNT(*) AS n FROM app_users a JOIN users u ON a.uid = 'tg:' || u.chat_id");
+  const topApp = await many("SELECT grp, COUNT(*) AS n FROM app_users WHERE kind = 'tg' AND grp IS NOT NULL GROUP BY grp ORDER BY n DESC LIMIT 12");
+  const appNoGroup = await one("SELECT COUNT(*) AS n FROM app_users WHERE kind = 'tg' AND grp IS NULL");
   const topBot = await many("SELECT grp, COUNT(*) AS n FROM users WHERE grp IS NOT NULL GROUP BY grp ORDER BY n DESC LIMIT 12");
   const lastCron = await meta(env, "last_cron");
   const lastBuild = await meta(env, "last_build");
@@ -863,13 +962,16 @@ tr:first-child td,tr:first-child th{border-top:0}
 <div class="card"><b>${withGroup}</b><span>выбрали группу</span></div>
 <div class="card"><b>${activeToday}</b><span>активны сегодня</span></div>
 <div class="card"><b>${activeWeek}</b><span>активны за 7 дней</span></div>
-<div class="card"><b>${pingsToday}</b><span>заходов в приложение сегодня</span></div>
-<div class="card"><b>${pingsWeek}</b><span>заходов за 7 дней</span></div>
+<div class="card"><b>${appPeople}</b><span>людей в приложении</span></div>
+<div class="card"><b>${appWeb}</b><span>браузерных устройств</span></div>
+<div class="card"><b>${appToday}</b><span>заходили сегодня</span></div>
+<div class="card"><b>${appWeek}</b><span>заходили за 7 дней</span></div>
+<div class="card"><b>${appInBot}</b><span>из них уже в боте</span></div>
 <div class="card"><b>${remindOn}</b><span>с напоминаниями</span></div>
 <div class="card"><b>${digestOn}</b><span>со сводкой утром</span></div>
 <div class="card"><b>${notifyOn}</b><span>с уведомлением о расписании</span></div>
 </div>
-<section><h2>Группы в приложении, 7 дней</h2>${rows(topApp)}</section>
+<section><h2>Группы в приложении (выбрали сами)</h2>${rows(topApp)}${appNoGroup ? '<p class="muted">не выбрали группу: ' + appNoGroup + '</p>' : ""}</section>
 ${curVersion && !releaseSent ? '<section><h2>версия ' + esc(curVersion) + '</h2><a class="rel" href="/release?key=' + encodeURIComponent(env.ADMIN_KEY) + "&v=" + encodeURIComponent(curVersion) + '">разослать «что нового»</a><p class="muted">уйдёт тем, у кого включено «новое расписание». Один раз на версию.</p></section>' : ""}
 <section><h2>Группы у бота</h2>${rows(topBot)}</section>
 </div></body></html>`;
@@ -956,6 +1058,16 @@ export default {
           "INSERT INTO pings (day, grp, n) VALUES (?, ?, 1) ON CONFLICT(day, grp) DO UPDATE SET n = n + 1"
         ).bind(lp.date, g).run();
       }
+      return new Response("ok", {
+        headers: { "content-type": "text/plain", "access-control-allow-origin": "*" },
+      });
+    }
+
+    if (url.pathname === "/visit") {
+      if (req.method !== "POST") return new Response("post only", { status: 405 });
+      try {
+        await recordVisit(env, req);
+      } catch (e) {}
       return new Response("ok", {
         headers: { "content-type": "text/plain", "access-control-allow-origin": "*" },
       });
