@@ -12,7 +12,7 @@
 </head>
 <body>
 
-<div class="bg" aria-hidden="true"><span class="bg__a"></span><span class="bg__b"></span><span class="bg__c"></span><span class="bg__grain"></span></div>
+<div class="bg" aria-hidden="true"><span class="bg__a"></span><span class="bg__b"></span><span class="bg__c"></span><span class="bg__grain"></span><div class="snow" id="snow" hidden></div></div>
 
 <div class="splash" id="splash">
   <div class="splash__mark"><span>Ч</span><span>К</span><span>Т</span></div>
@@ -114,6 +114,11 @@
           <input type="checkbox" id="optTeacher">
           <span class="switch" aria-hidden="true"></span>
         </label>
+        <label class="sett sett--switch" id="snowRow" hidden>
+          <span class="sett__label">Снег</span>
+          <input type="checkbox" id="optSnow">
+          <span class="switch" aria-hidden="true"></span>
+        </label>
       </div>
 
       <div class="card">
@@ -124,14 +129,32 @@
         </button>
       </div>
 
+      <div class="card">
+        <div class="card__title">Поделиться</div>
+        <button type="button" class="row-btn" id="shareToday">
+          <span>Расписание на сегодня</span>
+          <span class="row-btn__act">отправить</span>
+        </button>
+        <button type="button" class="row-btn" id="shareTomorrow">
+          <span>На завтра</span>
+          <span class="row-btn__act">отправить</span>
+        </button>
+        <button type="button" class="row-btn" id="addCalendar">
+          <span>Добавить пары в календарь</span>
+          <span class="row-btn__act">.ics</span>
+        </button>
+      </div>
+
       <div class="card card--about">
         <div class="card__title">О приложении</div>
         <p>Расписание Чебоксарского кооперативного техникума. Данные берутся с официального сайта и собираются из тех же файлов, что выкладывает учебная часть.</p>
         <p class="tiny" id="dataStamp"></p>
         <p class="tiny">Анонимная статистика: группа и факт запуска приложения, без имён и телефонов.</p>
         <a class="link" href="https://t.me/mensorip" target="_blank" rel="noopener">написать мне · @mensorip</a>
+        <a class="link" href="https://t.tb.ru/pm_short/88vom2l1UZH" target="_blank" rel="noopener">сказать спасибо деньгами</a>
+        <p class="tiny">Перевод через Т-Банк, если он у тебя есть. Это не обязательно, приложение бесплатное и без рекламы.</p>
         <p class="tiny">Неофициальное приложение. При расхождении верить сайту и учебной части.</p>
-        <p class="tiny tiny--ver" id="appVer">версия 1.0</p>
+        <p class="tiny tiny--ver" id="appVer">версия 1.1</p>
       </div>
     </section>
 

@@ -2,6 +2,7 @@ import { diffDays, affectedGroups, buildMessages } from "./diff.js";
 
 const APP_URL = "https://mensori-dev.github.io/chkt/";
 const API = "https://api.telegram.org/bot";
+const AUTHOR = "https://t.me/mensorip";
 const TZ = 3 * 3600 * 1000;
 const MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня",
   "июля", "августа", "сентября", "октября", "ноября", "декабря"];
@@ -50,6 +51,12 @@ function localNow() {
 function isoDaysAgo(n) {
   const d = new Date(Date.now() + TZ - n * 86400000);
   return d.toISOString().slice(0, 10);
+}
+
+function fmtDay(iso) {
+  const d = new Date(String(iso) + "T12:00:00Z");
+  if (isNaN(d.getTime())) return String(iso);
+  return d.getUTCDate() + " " + MONTHS[d.getUTCMonth()];
 }
 
 function parseRange(time) {
@@ -143,6 +150,8 @@ function settingsKb(u) {
         { text: "Сводка: " + (u && u.digest ? "вкл" : "выкл"), callback_data: "digest" },
       ],
       [{ text: "Новое расписание: " + (u && u.notify ? "вкл" : "выкл"), callback_data: "notify" }],
+      [{ text: "Поделиться расписанием", callback_data: "share" }],
+      [{ text: "Сказать спасибо автору", url: AUTHOR }],
     ],
   };
 }
@@ -268,6 +277,28 @@ async function onCallback(env, cb) {
   if (data === "menu") {
     const u = await getUser(env, chatId);
     await say(env, chatId, settingsText(u), settingsKb(u));
+    return;
+  }
+
+  if (data === "share") {
+    const u = await getUser(env, chatId);
+    if (!u || !u.grp) {
+      const p = await pickerKb(env, null);
+      await say(env, chatId, "Сначала выбери группу:", p.kb);
+      return;
+    }
+    const lp = localNow();
+    const sched = await getSchedule();
+    const day = ((sched && sched.days) || []).find((d) => d.date === lp.date);
+    const lessons = ((day && day.groups[u.grp]) || []).filter((l) => l.n > 0);
+    const url = APP_URL + "?g=" + encodeURIComponent(u.grp);
+    const text = lessons.length
+      ? "Расписание ЧКТ · " + u.grp + " · сегодня, " + fmtDay(day.date) + ":\n" +
+        lessons.map((l) => l.n + ". " + l.time + " " + l.subject +
+          (roomOf(l) ? ", каб. " + roomOf(l) : "")).join("\n") +
+        "\n\nПриложение: " + url
+      : "На сегодня расписания пока нет.\n\nПриложение: " + url;
+    await say(env, chatId, text, appButton());
     return;
   }
 
@@ -429,6 +460,24 @@ async function runCron(env) {
       ));
     }
     sent += okIds.length;
+  }
+
+  // поздравление с Новым годом, 31 декабря с 10:00 до 11:00, один раз
+  if (lp.date.endsWith("-12-31") && lp.minutes >= 600 && lp.minutes < 660) {
+    const key = "ny_" + lp.date;
+    if (!(await meta(env, key))) {
+      const list = (await env.DB.prepare(
+        "SELECT chat_id FROM users WHERE grp IS NOT NULL AND (remind = 1 OR digest = 1 OR notify = 1) LIMIT 40"
+      ).all()).results;
+      let ok = 0;
+      for (const u of list) {
+        const r = await say(env, u.chat_id,
+          "С Новым годом! Спасибо, что пользуешься расписанием. Хороших каникул, увидимся в январе.", appButton());
+        if (r && r.ok) ok++;
+      }
+      await setMeta(env, key, String(ok));
+      sent += ok;
+    }
   }
 
   if (sent > 0 || lp.minutes % 10 === 0) {

@@ -30,6 +30,7 @@ const defaults = {
   size: "normal",
   compact: false,
   teacher: true,
+  snow: "auto",
   firstRun: true,
 };
 
@@ -120,6 +121,7 @@ function setSetting(key, value) {
   settings.firstRun = false;
   saveSettings();
   applyTheme();
+  renderSnow();
   haptic("soft");
   renderToday(false);
   renderWeek(false);
@@ -225,6 +227,141 @@ function plural(n, one, few, many) {
   if (m10 === 1 && m100 !== 11) return one;
   if (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20)) return few;
   return many;
+}
+
+/* ---------- поделиться и календарь ---------- */
+
+const APP_LINK = "https://mensori-dev.github.io/chkt/";
+
+function isoPlus(n) {
+  const d = new Date(isoToday() + "T12:00:00");
+  d.setDate(d.getDate() + n);
+  return isoOf(d);
+}
+
+function dayLessons(date) {
+  const day = dayByDate(date);
+  return day ? groupLessons(day, state.group).filter((l) => l.n > 0) : [];
+}
+
+function shareTextFor(date) {
+  const day = dayByDate(date);
+  const lessons = day ? groupLessons(day, state.group).filter((l) => l.n > 0) : [];
+  const lines = !day
+    ? ["расписания пока нет"]
+    : lessons.length
+      ? lessons.map((l) => l.n + ". " + l.time + " " + l.subject +
+          (roomOf(l) ? ", каб. " + roomOf(l) : ""))
+      : ["пар нет"];
+  return "Расписание ЧКТ · " + state.group + " · " + longDate(date) + "\n" + lines.join("\n");
+}
+
+function shareSchedule(date) {
+  const text = shareTextFor(date);
+  const url = APP_LINK + "?g=" + encodeURIComponent(state.group);
+  const t = getTg();
+  haptic("soft");
+  if (t && t.shareURL) {
+    try { t.shareURL(url, text); return; } catch (e) {}
+  }
+  if (navigator.share) {
+    navigator.share({ title: "Расписание ЧКТ", text, url }).catch(() => {});
+    return;
+  }
+  if (navigator.clipboard) navigator.clipboard.writeText(text + "\n" + url).catch(() => {});
+}
+
+function icsEscape(s) {
+  return String(s == null ? "" : s).replace(/[\\;,]/g, (m) => "\\" + m).replace(/\n/g, "\\n");
+}
+
+function icsTime(date, minutes) {
+  const hh = String(Math.floor(minutes / 60)).padStart(2, "0");
+  const mm = String(minutes % 60).padStart(2, "0");
+  return date.replace(/-/g, "") + "T" + hh + mm + "00";
+}
+
+function buildIcs(date) {
+  const lessons = dayLessons(date).filter((l) => parseRange(l.time));
+  if (!lessons.length) return "";
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+  const out = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//CHKT//Raspisanie//RU", "CALSCALE:GREGORIAN"];
+  for (const l of lessons) {
+    const r = parseRange(l.time);
+    out.push("BEGIN:VEVENT");
+    out.push("UID:chkt-" + date + "-" + l.n + "@chkt");
+    out.push("DTSTAMP:" + stamp);
+    out.push("DTSTART:" + icsTime(date, r.start));
+    out.push("DTEND:" + icsTime(date, r.end));
+    out.push("SUMMARY:" + icsEscape(l.n + " пара · " + l.subject));
+    const room = roomOf(l);
+    if (room) out.push("LOCATION:" + icsEscape("каб. " + room));
+    if (l.teacher) out.push("DESCRIPTION:" + icsEscape(l.teacher + " · " + state.group));
+    out.push("BEGIN:VALARM", "TRIGGER:-PT10M", "ACTION:DISPLAY", "DESCRIPTION:ЧКТ", "END:VALARM");
+    out.push("END:VEVENT");
+  }
+  out.push("END:VCALENDAR");
+  return out.join("\r\n") + "\r\n";
+}
+
+function addToCalendar() {
+  const today = isoToday();
+  let date = today;
+  if (!dayLessons(today).length && state.data) {
+    const next = state.data.days.map((d) => d.date)
+      .filter((x) => x >= today && dayLessons(x).length).sort()[0];
+    if (next) date = next;
+  }
+  const ics = buildIcs(date);
+  if (!ics) return;
+  haptic("soft");
+  const name = "chkt-" + date + ".ics";
+  const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
+  const file = new File([blob], name, { type: "text/calendar" });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    navigator.share({ files: [file], title: "Расписание ЧКТ" }).catch(() => {});
+    return;
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+/* ---------- снег ---------- */
+
+function snowSeason() {
+  const d = new Date();
+  return (d.getMonth() === 11 && d.getDate() >= 20) || (d.getMonth() === 0 && d.getDate() <= 10);
+}
+
+function snowOn() {
+  if (settings.motion === "reduced") return false;
+  if (settings.snow === "on") return true;
+  if (settings.snow === "off") return false;
+  return snowSeason();
+}
+
+function renderSnow() {
+  const box = $("snow");
+  if (!box) return;
+  const on = snowOn();
+  box.hidden = !on;
+  if (!on || box.children.length) return;
+  let html = "";
+  for (let i = 0; i < 18; i++) {
+    const left = Math.round(Math.random() * 98);
+    const dur = (8 + Math.random() * 8).toFixed(1);
+    const delay = (-Math.random() * 14).toFixed(1);
+    const size = (2 + Math.random() * 3).toFixed(1);
+    const drift = Math.round(Math.random() * 60 - 30);
+    html += '<span style="left:' + left + "%;--d:" + dur + "s;--dl:" + delay +
+      "s;--s:" + size + "px;--x:" + drift + 'px"></span>';
+  }
+  box.innerHTML = html;
 }
 
 function esc(s) {
@@ -585,6 +722,8 @@ function renderMore() {
 
   $("optCompact").checked = !!settings.compact;
   $("optTeacher").checked = !!settings.teacher;
+  $("snowRow").hidden = !(snowSeason() || settings.snow === "on");
+  $("optSnow").checked = snowOn();
   $("groupCurrent").textContent = state.group || "—";
 
   $("glassHint").textContent = lowEnd()
@@ -970,6 +1109,10 @@ function bind() {
 
   $("optCompact").addEventListener("change", (e) => setSetting("compact", e.target.checked));
   $("optTeacher").addEventListener("change", (e) => setSetting("teacher", e.target.checked));
+  $("optSnow").addEventListener("change", (e) => setSetting("snow", e.target.checked ? "on" : "off"));
+  $("shareToday").addEventListener("click", () => shareSchedule(isoToday()));
+  $("shareTomorrow").addEventListener("click", () => shareSchedule(isoPlus(1)));
+  $("addCalendar").addEventListener("click", addToCalendar);
   $("groupChange").addEventListener("click", openGroups);
 
   document.querySelectorAll(".page").forEach((p) => {
@@ -995,6 +1138,7 @@ function showSkeleton() {
 
 async function start() {
   applyTheme();
+  renderSnow();
   window.__onTgScript();
   bind();
   showSkeleton();
