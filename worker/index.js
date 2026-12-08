@@ -236,7 +236,7 @@ function welcomeText() {
 function settingsText(u) {
   const g = u && u.grp ? u.grp : "не выбрана";
   const n = notifCount(u);
-  return "Настройки\n\n" +
+  return "Меню\n\n" +
     "Группа: " + g + "\n" +
     "Уведомления: " + n + " из 3" + (n === 3 ? ", все включены" : n === 0 ? ", все выключены" : "");
 }
@@ -261,7 +261,7 @@ function notifKb(u) {
       [{ text: "Сводка: " + (u && u.digest ? "вкл" : "выкл"), callback_data: "digest" }],
       [{ text: "Новое расписание: " + (u && u.notify ? "вкл" : "выкл"), callback_data: "notify" }],
       [{ text: all ? "Выключить всё" : "Включить всё", callback_data: all ? "notif_off" : "notif_on" }],
-      [{ text: "Назад", callback_data: "menu" }],
+      [{ text: "В меню", callback_data: "menu" }],
     ],
   };
 }
@@ -282,8 +282,16 @@ function settingsKb(u) {
         { text: "Поделиться расписанием", callback_data: "share" },
         { text: "Что нового", callback_data: "news" },
       ],
-      [{ text: "Сказать спасибо автору", url: AUTHOR }],
+      [{ text: "Предложить идею", url: AUTHOR }],
     ],
+  };
+}
+
+function menuKb() {
+  return {
+    keyboard: [[{ text: "Меню" }]],
+    resize_keyboard: true,
+    is_persistent: true,
   };
 }
 
@@ -326,6 +334,10 @@ async function onMessage(env, msg) {
   const text = (msg.text || "").trim();
   const cmd = (text.split(/\s+/)[0] || "").replace(/@\w+$/i, "").toLowerCase();
 
+  if (cmd === "/start") {
+    await say(env, chatId, "Кнопка «Меню» теперь внизу.", menuKb());
+  }
+
   if (cmd === "/group") {
     const want = text.replace(/^\/group(@\w+)?\s*/i, "").trim();
     if (!want) {
@@ -344,7 +356,7 @@ async function onMessage(env, msg) {
     return;
   }
 
-  if (cmd === "/notify" || cmd === "/settings") {
+  if (cmd === "/notify" || cmd === "/settings" || cmd === "/menu") {
     const u = await getUser(env, chatId);
     await say(env, chatId, settingsText(u), settingsKb(u));
     return;
@@ -365,6 +377,12 @@ async function onMessage(env, msg) {
     await env.DB.prepare("DELETE FROM app_users WHERE uid = ?").bind("tg:" + chatId).run();
     await env.DB.prepare("DELETE FROM app_visits WHERE uid = ?").bind("tg:" + chatId).run();
     await say(env, chatId, "Удалил твои данные. Если захочешь снова, нажми Start.");
+    return;
+  }
+
+  if (text.toLowerCase() === "меню") {
+    const u = await getUser(env, chatId);
+    await say(env, chatId, settingsText(u), settingsKb(u));
     return;
   }
 
