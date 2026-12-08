@@ -66,7 +66,9 @@ function parseRange(time) {
 }
 
 async function getSchedule() {
-  const r = await fetch(APP_URL + "schedule.json", { cf: { cacheTtl: 300 } });
+  // Без кэша: иначе после публикации воркер несколько минут видит старый файл
+  // и путает направления изменений (дубли уведомлений 08.12).
+  const r = await fetch(APP_URL + "schedule.json?t=" + Date.now(), { cf: { cacheTtl: 0 } });
   if (!r.ok) return null;
   try {
     return await r.json();
@@ -520,20 +522,93 @@ async function onCallback(env, cb) {
 
 /* ---------- крон: уведомление о новом расписании ---------- */
 
+// Хеши версий расписания, которые воркер уже видел. Нужны, потому что после
+// публикации Pages и кэш Cloudflare могут отдать старый файл: снимок откатится
+// назад, а когда вернётся свежий — изменение «появится» второй раз.
+const SEEN_MAX = 12;
+
+async function knownHashes(env) {
+  const raw = await meta(env, "days_seen");
+  if (!raw) return [];
+  try {
+    const list = JSON.parse(raw);
+    return Array.isArray(list) ? list.filter((h) => typeof h === "string") : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+async function rememberHash(env, h) {
+  const list = await knownHashes(env);
+  if (list.includes(h)) return;
+  list.push(h);
+  await setMeta(env, "days_seen", JSON.stringify(list.slice(-SEEN_MAX)));
+}
+
+// Номера уже поставленных в очередь рассылок. Номер считается по содержимому
+// изменений, поэтому одинаковое изменение не уйдёт второй раз даже после
+// пересборки снимка.
+async function announcedIds(env) {
+  const raw = await meta(env, "announced_ids");
+  if (!raw) return [];
+  try {
+    const list = JSON.parse(raw);
+    return Array.isArray(list) ? list.filter((x) => typeof x === "string") : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+async function queueChange(env, entries, lp) {
+  if (await meta(env, "announce_queue")) return false;
+  const id = "chg:" + (await sha256(JSON.stringify(entries)));
+  const done = await announcedIds(env);
+  if (done.includes(id)) return false;
+
+  await setMeta(env, "announce_queue", JSON.stringify({
+    id,
+    at: lp.date + " " + lp.hhmm,
+    entries,
+    groups: affectedGroups(entries),
+    sent: 0,
+  }));
+  done.push(id);
+  await setMeta(env, "announced_ids", JSON.stringify(done.slice(-20)));
+  await setMeta(env, "last_schedule_change", lp.date + " " + lp.hhmm);
+  return true;
+}
+
+function markSent(env, chatId, id) {
+  return env.DB.prepare("INSERT OR IGNORE INTO announce_sent (chat_id, announce_id) VALUES (?, ?)")
+    .bind(chatId, id).run();
+}
+
 async function watchSchedule(env, sched, lp) {
   const days = (sched && sched.days) || [];
   if (!days.length) return;
 
   const json = JSON.stringify(days);
   const prev = await meta(env, "days_snapshot");
-  if (!prev) {
+
+  // Снимок, который уже лежит в базе, по определению видели. Без этого после
+  // деплоя или пересборки откат кэша к старому файлу и возврат свежего снова
+  // выглядел бы как новое изменение.
+  if (prev) await rememberHash(env, await sha256(prev));
+
+  if (prev === json) return;
+
+  const h = await sha256(json);
+  const seen = await knownHashes(env);
+
+  // Эту версию уже видели: скорее всего, кэш отдал старый файл после нового.
+  // Возвращаем снимок в актуальное состояние и молчим.
+  if (seen.includes(h)) {
     await setMeta(env, "days_snapshot", json);
     return;
   }
-  if (prev === json) return;
 
   await setMeta(env, "days_snapshot", json);
-  if (await meta(env, "announce_queue")) return;
+  await rememberHash(env, h);
 
   let oldDays = null;
   try { oldDays = JSON.parse(prev); } catch (e) {}
@@ -542,14 +617,7 @@ async function watchSchedule(env, sched, lp) {
   const entries = diffDays(oldDays, days).filter((e) => e.date >= lp.date);
   if (!entries.length) return;
 
-  await setMeta(env, "announce_queue", JSON.stringify({
-    id: String(Date.now()),
-    at: lp.date + " " + lp.hhmm,
-    entries,
-    groups: affectedGroups(entries),
-    sent: 0,
-  }));
-  await setMeta(env, "last_schedule_change", lp.date + " " + lp.hhmm);
+  await queueChange(env, entries, lp);
 }
 
 async function runAnnounce(env) {
@@ -571,7 +639,6 @@ async function runAnnounce(env) {
   ).bind(...q.groups, q.id).all()).results;
 
   const cache = new Map();
-  const done = [];
   let sent = 0;
   for (const u of due) {
     let texts = cache.get(u.grp);
@@ -579,7 +646,10 @@ async function runAnnounce(env) {
       texts = buildMessages(q.entries || [], u.grp);
       cache.set(u.grp, texts);
     }
-    if (!texts.length) { done.push(u.chat_id); continue; }
+    if (!texts.length) {
+      await markSent(env, u.chat_id, q.id);
+      continue;
+    }
 
     let ok = true;
     for (const t of texts) {
@@ -590,13 +660,12 @@ async function runAnnounce(env) {
       ok = false;
       break;
     }
-    if (ok) { done.push(u.chat_id); sent++; }
-  }
-
-  if (done.length) {
-    await env.DB.batch(done.map((c) =>
-      env.DB.prepare("INSERT OR IGNORE INTO announce_sent (chat_id, announce_id) VALUES (?, ?)").bind(c, q.id)
-    ));
+    // Отметку ставим сразу после человека, а не всей партией в конце:
+    // если воркер упрётся в лимит времени, уже отправленное не повторится.
+    if (ok) {
+      await markSent(env, u.chat_id, q.id);
+      sent++;
+    }
   }
 
   const left = await env.DB.prepare(
@@ -651,19 +720,15 @@ async function runRelease(env) {
     "ORDER BY chat_id LIMIT 25"
   ).bind(q.id).all()).results;
 
-  const done = [];
   let sent = 0;
   for (const u of due) {
     const r = await say(env, u.chat_id, q.text, appButton());
-    if (r && r.ok) { done.push(u.chat_id); sent++; }
-    else if (r && (r.error_code === 400 || r.error_code === 403)) done.push(u.chat_id);
-    else break;
-  }
-
-  if (done.length) {
-    await env.DB.batch(done.map((c) =>
-      env.DB.prepare("INSERT OR IGNORE INTO announce_sent (chat_id, announce_id) VALUES (?, ?)").bind(c, q.id)
-    ));
+    if (r && r.ok) {
+      await markSent(env, u.chat_id, q.id);
+      sent++;
+    } else if (r && (r.error_code === 400 || r.error_code === 403)) {
+      await markSent(env, u.chat_id, q.id);
+    } else break;
   }
 
   const left = await env.DB.prepare(
@@ -794,9 +859,13 @@ function b64utf8(str) {
   return btoa(bin);
 }
 
-async function hashDays(days) {
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(days)));
+async function sha256(text) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function hashDays(days) {
+  return sha256(JSON.stringify(days));
 }
 
 async function gh(env, path, method, body) {
@@ -879,20 +948,13 @@ async function publishSchedule(env, payload, opts) {
   await setMeta(env, "days_hash", h + " " + Date.now());
   await setMeta(env, "last_build", lp.date + " " + lp.hhmm + " опубликовано, дней " + days.length);
   await setMeta(env, "days_snapshot", JSON.stringify(days));
+  await rememberHash(env, h);
 
   // ставим в очередь уведомление об изменениях, рассылает ежеминутный крон
   const entries = (current && Array.isArray(current.days) ? diffDays(current.days, days) : [])
     .filter((e) => e.date >= lp.date);
-  if (entries.length) {
-    await setMeta(env, "announce_queue", JSON.stringify({
-      id: String(Date.now()),
-      at: lp.date + " " + lp.hhmm,
-      entries,
-      groups: affectedGroups(entries),
-      sent: 0,
-    }));
-  }
-  return { ok: true, changed: true, announced: entries.length > 0, commit: put.data && put.data.commit && put.data.commit.sha };
+  const announced = entries.length ? await queueChange(env, entries, lp) : false;
+  return { ok: true, changed: true, announced, commit: put.data && put.data.commit && put.data.commit.sha };
 }
 
 /* ---------- админка ---------- */
