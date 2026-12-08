@@ -46,6 +46,7 @@ function getTg() {
 }
 
 const VISIT_URL = "https://chkt-bot.clownhaise.workers.dev/visit";
+const FEEDBACK_URL = "https://chkt-bot.clownhaise.workers.dev/feedback";
 const DEVICE_KEY = "chkt.uid.v1";
 
 function deviceId() {
@@ -77,6 +78,59 @@ function sendVisit() {
     body.set("chosen", "1");
   }
   fetch(VISIT_URL, { method: "POST", body, keepalive: true }).catch(() => {});
+}
+
+function sendFeedback() {
+  const box = $("fbText");
+  const stateEl = $("fbState");
+  const btn = $("fbSend");
+  const text = (box.value || "").trim();
+  if (text.length < 3) {
+    stateEl.textContent = "Напиши хотя бы пару слов.";
+    box.focus();
+    return;
+  }
+
+  const t = getTg();
+  const body = new URLSearchParams();
+  if (t && t.initData) body.set("initData", t.initData);
+  else {
+    const id = deviceId();
+    if (!id) {
+      stateEl.textContent = "Браузер не дал сохранить id. Открой через Телеграм.";
+      return;
+    }
+    body.set("device", id);
+  }
+  if (state.chosenGroup) {
+    body.set("group", state.chosenGroup);
+    body.set("chosen", "1");
+  }
+  body.set("text", text);
+
+  btn.disabled = true;
+  stateEl.textContent = "Отправляю…";
+  fetch(FEEDBACK_URL, { method: "POST", body })
+    .then((r) => r.text())
+    .then((code) => {
+      if (code === "ok") {
+        box.value = "";
+        stateEl.textContent = "Спасибо, дошло. Читаю сам.";
+        haptic("select");
+      } else if (code === "limit") {
+        stateEl.textContent = "Ты уже писал сегодня несколько раз. Попробуй завтра.";
+      } else if (code === "short") {
+        stateEl.textContent = "Слишком коротко, напиши чуть подробнее.";
+      } else {
+        stateEl.textContent = "Не получилось отправить. Попробуй ещё раз.";
+      }
+    })
+    .catch(() => {
+      stateEl.textContent = "Сеть подвела. Попробуй ещё раз.";
+    })
+    .finally(() => {
+      btn.disabled = false;
+    });
 }
 
 function haptic(kind) {
@@ -1215,6 +1269,7 @@ function bind() {
   $("optSnow").addEventListener("change", (e) => setSetting("snow", e.target.checked ? "on" : "off"));
   $("shareToday").addEventListener("click", () => shareSchedule(isoToday()));
   $("shareTomorrow").addEventListener("click", () => shareSchedule(isoPlus(1)));
+  $("fbSend").addEventListener("click", sendFeedback);
   $("addCalendar").addEventListener("click", addToCalendar);
   $("newsClose").addEventListener("click", () => $("newsSheet").close());
   $("newsOk").addEventListener("click", () => $("newsSheet").close());

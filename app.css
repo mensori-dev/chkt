@@ -1284,6 +1284,34 @@ html[data-screen="today"] .bar:not(.is-scrolled) .bar__big { font-size: 20px; }
   border-top: 1px solid var(--line);
 }
 
+.fb__text {
+  width: 100%;
+  min-height: 84px;
+  box-sizing: border-box;
+  margin: 10px 0 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.fb__text::placeholder { color: var(--muted); }
+
+.fb__text:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.row-btn:disabled {
+  opacity: .45;
+  cursor: default;
+}
+
 /* ---------- выбор группы ---------- */
 
 .sheet {

@@ -54,8 +54,20 @@ CREATE TABLE IF NOT EXISTS app_visits (
   PRIMARY KEY (uid, day)
 );
 
+CREATE TABLE IF NOT EXISTS feedback (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  uid TEXT NOT NULL,
+  chat_id INTEGER,
+  grp TEXT,
+  text TEXT NOT NULL,
+  created TEXT NOT NULL,
+  seen INTEGER NOT NULL DEFAULT 0,
+  answer TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_users_last_seen ON users(last_seen);
 CREATE INDEX IF NOT EXISTS idx_pings_day ON pings(day);
 CREATE INDEX IF NOT EXISTS idx_app_users_grp ON app_users(grp);
 CREATE INDEX IF NOT EXISTS idx_app_users_last_seen ON app_users(last_seen);
 CREATE INDEX IF NOT EXISTS idx_app_visits_day ON app_visits(day);
+CREATE INDEX IF NOT EXISTS idx_feedback_seen ON feedback(seen);

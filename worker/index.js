@@ -2,7 +2,12 @@ import { diffDays, affectedGroups, buildMessages } from "./diff.js";
 
 const APP_URL = "https://mensori-dev.github.io/chkt/";
 const API = "https://api.telegram.org/bot";
-const AUTHOR = "https://t.me/mensorip";
+// Запасной адрес воркера: нужен, чтобы крон мог сам переставить вебхук,
+// если деплой не смог до него достучаться.
+const SELF_FALLBACK = "https://chkt-bot.clownhaise.workers.dev";
+const FEEDBACK_ASK =
+  "Напиши одним сообщением: чего не хватает, что неудобно или что сломалось. " +
+  "Я прочитаю сам. Отмена — /menu.";
 const TZ = 3 * 3600 * 1000;
 const MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня",
   "июля", "августа", "сентября", "октября", "ноября", "декабря"];
@@ -204,6 +209,59 @@ async function recordVisit(env, req) {
   return true;
 }
 
+/* ---------- фидбек ---------- */
+
+const FEEDBACK_PER_DAY = 5;
+
+async function feedbackToday(env, uid) {
+  const lp = localNow();
+  const row = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM feedback WHERE uid = ? AND created >= ?"
+  ).bind(uid, lp.date).first();
+  return row ? Number(row.n || 0) : 0;
+}
+
+async function saveFeedback(env, uid, chatId, grp, text) {
+  const lp = localNow();
+  await env.DB.prepare(
+    "INSERT INTO feedback (uid, chat_id, grp, text, created) VALUES (?, ?, ?, ?, ?)"
+  ).bind(uid, chatId, grp || null, text, lp.date + " " + lp.hhmm).run();
+}
+
+// Приём фидбека из приложения. Отвечает кодом: ok, short, limit, auth, device.
+async function recordFeedback(env, req) {
+  let body;
+  try {
+    body = new URLSearchParams(await req.text());
+  } catch (e) {
+    return "error";
+  }
+
+  const text = String(body.get("text") || "").trim().slice(0, 2000);
+  if (text.length < 2) return "short";
+
+  const initData = body.get("initData") || "";
+  const user = initData ? await initDataUser(initData, env.BOT_TOKEN) : null;
+  if (initData && !user) return "auth";
+
+  let uid = "";
+  let chatId = null;
+  if (user) {
+    uid = "tg:" + user.id;
+    chatId = user.id;
+  } else {
+    const device = (body.get("device") || "").replace(/[^a-z0-9-]/gi, "").slice(0, 40);
+    if (device.length < 8) return "device";
+    uid = "web:" + device;
+  }
+
+  if ((await feedbackToday(env, uid)) >= FEEDBACK_PER_DAY) return "limit";
+
+  const group = body.get("chosen") === "1" ? cleanGroup(body.get("group")) : null;
+  await saveFeedback(env, uid, chatId, group, text);
+  return "ok";
+}
+
 /* ---------- база ---------- */
 
 async function touch(env, chatId) {
@@ -284,7 +342,7 @@ function settingsKb(u) {
         { text: "Поделиться расписанием", callback_data: "share" },
         { text: "Что нового", callback_data: "news" },
       ],
-      [{ text: "Предложить идею", url: AUTHOR }],
+      [{ text: "Написать нам", callback_data: "fb" }],
     ],
   };
 }
@@ -336,6 +394,26 @@ async function onMessage(env, msg) {
   const text = (msg.text || "").trim();
   const cmd = (text.split(/\s+/)[0] || "").replace(/@\w+$/i, "").toLowerCase();
 
+  // режим «написать нам»: следующее обычное сообщение уходит в фидбек
+  const fbAt = Number(await meta(env, "fb:" + chatId) || 0);
+  const isCommand = text.startsWith("/") || cmd === "меню";
+  if (fbAt && isCommand) await setMeta(env, "fb:" + chatId, "");
+  if (fbAt && !isCommand) {
+    await setMeta(env, "fb:" + chatId, "");
+    const u = await getUser(env, chatId);
+    if (Date.now() - fbAt > 30 * 60 * 1000) {
+      await say(env, chatId, "Прошло много времени, отменил. Напиши ещё раз через «Написать нам».", settingsKb(u));
+      return;
+    }
+    if ((await feedbackToday(env, "tg:" + chatId)) >= FEEDBACK_PER_DAY) {
+      await say(env, chatId, "Ты уже писал сегодня несколько раз. Попробуй завтра.", settingsKb(u));
+      return;
+    }
+    await saveFeedback(env, "tg:" + chatId, chatId, u && u.grp, text.slice(0, 2000));
+    await say(env, chatId, "Спасибо, записал. Если что-то ещё, кнопка «Написать нам» в меню.", settingsKb(u));
+    return;
+  }
+
   if (cmd === "/start") {
     await say(env, chatId, "Кнопка «Меню» теперь внизу.", menuKb());
   }
@@ -361,6 +439,11 @@ async function onMessage(env, msg) {
   if (cmd === "/notify" || cmd === "/settings" || cmd === "/menu") {
     const u = await getUser(env, chatId);
     await say(env, chatId, settingsText(u), settingsKb(u));
+    return;
+  }
+
+  if (cmd === "/id") {
+    await say(env, chatId, "Твой chat_id: " + chatId);
     return;
   }
 
@@ -482,6 +565,21 @@ async function onCallback(env, cb) {
     const text = "Что нового · " + e.v + (e.date ? " · " + fmtDay(e.date) : "") + "\n\n" +
       (e.items || []).map((i) => "• " + i).join("\n");
     await say(env, chatId, text, appButton());
+    return;
+  }
+
+  if (data === "fb") {
+    await setMeta(env, "fb:" + chatId, String(Date.now()));
+    await say(env, chatId, FEEDBACK_ASK, {
+      inline_keyboard: [[{ text: "Отмена", callback_data: "fb_cancel" }]],
+    });
+    return;
+  }
+
+  if (data === "fb_cancel") {
+    await setMeta(env, "fb:" + chatId, "");
+    const u = await getUser(env, chatId);
+    await say(env, chatId, settingsText(u), settingsKb(u));
     return;
   }
 
@@ -747,10 +845,120 @@ async function runRelease(env) {
   return sent;
 }
 
+/* ---------- крон: ручная рассылка и вебхук ---------- */
+
+async function queueBroadcast(env, text, audience) {
+  const t = String(text || "").trim();
+  if (t.length < 2) return { ok: false, error: "Пустой текст." };
+  if (t.length > 3500) return { ok: false, error: "Длиннее 3500 символов Телеграм не пропустит." };
+  if (await meta(env, "broadcast_queue")) return { ok: false, error: "Уже идёт другая рассылка." };
+
+  const lp = localNow();
+  const aud = audience === "all" ? "all" : "group";
+  const cond = aud === "all" ? "" : " WHERE grp IS NOT NULL AND notify = 1";
+  const row = await env.DB.prepare("SELECT COUNT(*) AS n FROM users" + cond).first();
+  const total = row ? Number(row.n || 0) : 0;
+  if (!total) return { ok: false, error: "Некому отправлять." };
+
+  await setMeta(env, "broadcast_queue", JSON.stringify({
+    id: "msg:" + (await sha256(t + "|" + aud)),
+    text: t,
+    audience: aud,
+    at: lp.date + " " + lp.hhmm,
+    sent: 0,
+    total,
+  }));
+  return { ok: true, total };
+}
+
+async function runBroadcast(env) {
+  const raw = await meta(env, "broadcast_queue");
+  if (!raw) return 0;
+
+  let q = null;
+  try { q = JSON.parse(raw); } catch (e) {}
+  if (!q || !q.id || !q.text) {
+    await setMeta(env, "broadcast_queue", "");
+    return 0;
+  }
+
+  const cond = q.audience === "all" ? "" : " AND u.grp IS NOT NULL AND u.notify = 1";
+  const base =
+    "FROM users u WHERE NOT EXISTS (SELECT 1 FROM announce_sent a " +
+    "WHERE a.chat_id = u.chat_id AND a.announce_id = ?)" + cond;
+
+  const due = (await env.DB.prepare(
+    "SELECT u.chat_id " + base + " ORDER BY u.chat_id LIMIT 25"
+  ).bind(q.id).all()).results;
+
+  let sent = 0;
+  for (const u of due) {
+    const r = await say(env, u.chat_id, q.text, appButton());
+    if (r && r.ok) {
+      await markSent(env, u.chat_id, q.id);
+      sent++;
+    } else if (r && (r.error_code === 400 || r.error_code === 403)) {
+      await markSent(env, u.chat_id, q.id);
+    } else break;
+  }
+
+  const left = await env.DB.prepare("SELECT COUNT(*) AS n " + base).bind(q.id).first();
+  q.sent = (q.sent || 0) + sent;
+  if (!left || !Number(left.n)) {
+    await setMeta(env, "broadcast_queue", "");
+    await setMeta(env, "last_broadcast", q.at + ", отправлено " + q.sent + " из " + q.total);
+  } else {
+    await setMeta(env, "broadcast_queue", JSON.stringify(q));
+  }
+  return sent;
+}
+
+async function sendToAdmin(env, text) {
+  const row = await meta(env, "admin_chat");
+  const chatId = Number(String(row || "").trim());
+  if (!chatId) return { ok: false, error: "Сначала укажи свой chat_id." };
+  const r = await say(env, chatId, text, appButton());
+  return { ok: !!(r && r.ok), error: r && r.description };
+}
+
+// Вебхук лечит себя сам: если Телеграм жалуется или адрес не тот,
+// ставим заново с нашим секретом. Раз в пять минут, чтобы не зря дёргать API.
+async function ensureWebhook(env) {
+  const last = Number(await meta(env, "webhook_checked") || 0);
+  if (Date.now() - last < 5 * 60 * 1000) return;
+
+  const info = await tg(env, "getWebhookInfo", {});
+  if (!info || !info.ok || !info.result) {
+    await setMeta(env, "last_webhook", "не смог узнать: " + ((info && info.description) || "нет ответа"));
+    await setMeta(env, "webhook_checked", String(Date.now()));
+    return;
+  }
+  const r = info.result;
+  await setMeta(env, "last_webhook",
+    (r.url || "адреса нет") + " · в очереди " + Number(r.pending_update_count || 0) +
+    (r.last_error_message ? " · " + r.last_error_message : ""));
+
+  const base = ((await meta(env, "base_url")) || SELF_FALLBACK).replace(/\/+$/, "");
+  const want = base + "/";
+  if (env.WEBHOOK_SECRET && (r.url !== want || r.last_error_message)) {
+    const fix = await tg(env, "setWebhook", {
+      url: want,
+      secret_token: env.WEBHOOK_SECRET,
+      allowed_updates: ["message", "callback_query"],
+    });
+    const lp = localNow();
+    await setMeta(env, "last_webhook_fix",
+      lp.date + " " + lp.hhmm + (fix && fix.ok ? " починил" : " не вышло: " + ((fix && fix.description) || "?")));
+  }
+  await setMeta(env, "webhook_checked", String(Date.now()));
+}
+
+
 /* ---------- крон: напоминания и сводка ---------- */
 
 async function runCron(env) {
   const lp = localNow();
+  await ensureWebhook(env);
   const sched = await getSchedule();
   if (!sched) {
     await setMeta(env, "last_cron", lp.date + " " + lp.hhmm + " нет расписания");
@@ -761,6 +969,7 @@ async function runCron(env) {
   await watchSchedule(env, sched, lp);
   const rows = (await env.DB.prepare("SELECT chat_id, grp, remind, digest FROM users WHERE grp IS NOT NULL").all()).results;
   let sent = await runRelease(env);
+  sent += await runBroadcast(env);
   sent += await runAnnounce(env);
 
   if (day) {
@@ -964,7 +1173,53 @@ function esc(s) {
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
-async function adminPage(env) {
+const ADMIN_CSS = `
+body{margin:0;background:#f4f3ef;color:#14181c;font:15px/1.45 -apple-system,Segoe UI,Roboto,sans-serif}
+.wrap{max-width:760px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:20px;margin:0 0 4px}
+h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#6b7075;margin:0 0 10px}
+.muted{color:#6b7075;font-size:12.5px;line-height:1.4}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:16px 0}
+.card{background:#fff;border:1px solid #e3e0d8;border-radius:12px;padding:12px}
+.card b{display:block;font-size:26px;line-height:1.1}
+.card span{font-size:12px;color:#6b7075}
+section{background:#fff;border:1px solid #e3e0d8;border-radius:12px;padding:14px;margin-top:12px}
+details{background:#fff;border:1px solid #e3e0d8;border-radius:12px;padding:12px 14px;margin-top:12px}
+summary{cursor:pointer;font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:#6b7075}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#6b7075;font-weight:600}
+td,th{padding:6px 4px;border-top:1px solid #eeeae2}
+tr:first-child td,tr:first-child th{border-top:0}
+.num{text-align:right;position:relative}
+.bar{position:absolute;left:0;bottom:2px;height:2px;background:#1f6b4f;border-radius:2px;opacity:.5}
+.rel,.btn{display:inline-block;margin:4px 4px 4px 0;padding:9px 14px;border:0;border-radius:10px;background:#1f6b4f;color:#fff;text-decoration:none;font-size:14px;cursor:pointer}
+.btn--ghost{background:#eeeae2;color:#14181c}
+textarea{width:100%;box-sizing:border-box;min-height:96px;padding:10px 12px;border:1px solid #e3e0d8;border-radius:10px;font:inherit;font-size:14px;resize:vertical;background:#fbfaf7}
+.radios{margin:8px 0}
+.radios label{display:block;font-size:13.5px;margin:4px 0}
+.flash{background:#e5f0ea;border:1px solid #bcd7c8;border-radius:10px;padding:10px 12px;margin:12px 0;font-size:13.5px}
+.fb{border-top:1px solid #eeeae2;padding:10px 0}
+.fb:first-of-type{border-top:0;padding-top:0}
+.fb__head{font-size:12.5px;color:#6b7075}
+.fb__text{white-space:pre-wrap;font-size:14px;margin:4px 0 6px}
+.fb__ans{background:#e5f0ea;border-radius:8px;padding:6px 8px;font-size:13px;margin:6px 0}
+.pre{white-space:pre-wrap;background:#fbfaf7;border:1px solid #e3e0d8;border-radius:10px;padding:10px 12px;font-size:14px}
+`;
+
+const FLASH = {
+  bcast: "Рассылка поставлена в очередь. Разойдётся за несколько минут.",
+  bcast_cancel: "Рассылка отменена.",
+  bcast_test: "Тест ушёл тебе в чат.",
+  bcast_test_no: "Тест не ушёл. Проверь свой chat_id и что бот не заблокирован.",
+  bcast_fail: "Не поставил рассылку: пустой текст, слишком длинно или уже идёт другая.",
+  fb_seen: "Отметил прочитанным.",
+  fb_reply: "Ответ ушёл.",
+  fb_reply_no: "Ответ не ушёл: человек заблокировал бота или писал без Телеграма.",
+  admin_chat: "chat_id сохранён.",
+  admin_chat_bad: "chat_id должен быть числом.",
+};
+
+async function adminPage(env, url) {
   const lp = localNow();
   const weekAgo = isoDaysAgo(6);
   const one = async (sql, ...args) => {
@@ -988,13 +1243,27 @@ async function adminPage(env) {
   const topApp = await many("SELECT grp, COUNT(*) AS n FROM app_users WHERE kind = 'tg' AND grp IS NOT NULL GROUP BY grp ORDER BY n DESC LIMIT 12");
   const appNoGroup = await one("SELECT COUNT(*) AS n FROM app_users WHERE kind = 'tg' AND grp IS NULL");
   const topBot = await many("SELECT grp, COUNT(*) AS n FROM users WHERE grp IS NOT NULL GROUP BY grp ORDER BY n DESC LIMIT 12");
+  const fbUnread = await one("SELECT COUNT(*) AS n FROM feedback WHERE seen = 0");
+  const fbList = await many("SELECT * FROM feedback ORDER BY seen ASC, id DESC LIMIT 30");
+
   const lastCron = await meta(env, "last_cron");
   const lastBuild = await meta(env, "last_build");
   const lastAnnounce = await meta(env, "last_announce");
   const lastRelease = await meta(env, "last_release");
+  const lastBroadcast = await meta(env, "last_broadcast");
+  const lastWebhook = await meta(env, "last_webhook");
+  const lastWebhookFix = await meta(env, "last_webhook_fix");
+  const adminChat = await meta(env, "admin_chat");
   const cl = await getChangelog();
   const curVersion = cl && cl.current ? cl.current : "";
   const releaseSent = curVersion ? await meta(env, "release_sent:" + curVersion) : "";
+
+  let bq = null;
+  try { bq = JSON.parse((await meta(env, "broadcast_queue")) || "null"); } catch (e) {}
+
+  const flashCode = url.searchParams.get("m") || "";
+  const flash = FLASH[flashCode] ? '<div class="flash">' + esc(FLASH[flashCode]) + "</div>" : "";
+  const key = esc(url.searchParams.get("key") || "");
 
   let scheduleStamp = "нет данных";
   try {
@@ -1002,7 +1271,7 @@ async function adminPage(env) {
     if (s && s.generatedAt) scheduleStamp = new Date(s.generatedAt).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" });
   } catch (e) {}
 
-  const rows = (list, title) => {
+  const rows = (list) => {
     if (!list.length) return '<p class="muted">пока пусто</p>';
     const max = Math.max(...list.map((x) => Number(x.n)));
     return '<table><tr><th></th><th>группа</th><th class="num">сколько</th></tr>' + list.map((x, i) =>
@@ -1010,51 +1279,157 @@ async function adminPage(env) {
       '<span class="bar" style="width:' + Math.round((Number(x.n) / max) * 100) + '%"></span></td></tr>').join("") + "</table>";
   };
 
+  const fbBlock = fbList.length ? fbList.map((f) => {
+    const when = String(f.created || "").replace(/^\d{4}-/, "");
+    const canReply = !!Number(f.chat_id);
+    return '<div class="fb">' +
+      '<div class="fb__head">#' + Number(f.id) + " · " + esc(f.grp || "без группы") + " · " + esc(when) +
+      " · " + (f.seen ? "прочитано" : "новое") + (canReply ? "" : " · без Телеграма, ответить нельзя") + "</div>" +
+      '<div class="fb__text">' + esc(f.text) + "</div>" +
+      (f.answer ? '<div class="fb__ans">ответ: ' + esc(f.answer) + "</div>" : "") +
+      '<form method="post" action="/admin?key=' + key + '">' +
+      '<input type="hidden" name="id" value="' + Number(f.id) + '">' +
+      (canReply
+        ? '<textarea name="answer" placeholder="Ответить человеку" style="min-height:64px"></textarea>' +
+          '<button class="btn" name="action" value="fb_reply">Ответить</button>'
+        : "") +
+      (f.seen ? "" : '<button class="btn btn--ghost" name="action" value="fb_seen">Прочитано</button>') +
+      "</form></div>";
+  }).join("") : '<p class="muted">Пока ни одного сообщения. Как появится, будет здесь.</p>';
+
+  const broadcastBlock = bq
+    ? '<p><b>' + Number(bq.sent || 0) + " из " + Number(bq.total || 0) + "</b> отправлено · поставлено " + esc(bq.at || "") + "</p>" +
+      '<p class="pre">' + esc(bq.text) + "</p>" +
+      '<form method="post" action="/admin?key=' + key + '">' +
+      '<button class="btn btn--ghost" name="action" value="bcast_cancel">Отменить остаток</button></form>'
+    : '<form method="post" action="/admin?key=' + key + '">' +
+      '<textarea name="text" maxlength="3500" placeholder="Текст сообщения. К нему добавится кнопка «Открыть расписание»."></textarea>' +
+      '<div class="radios">' +
+      '<label><input type="radio" name="audience" value="group" checked> кто выбрал группу и не выключил «новое расписание»</label>' +
+      '<label><input type="radio" name="audience" value="all"> все, кто хоть раз нажимал Start</label>' +
+      "</div>" +
+      '<button class="btn" name="action" value="bcast_preview">Проверить и отправить</button>' +
+      "</form>" +
+      '<p class="muted">Сообщение уйдёт партиями по 25 человек в минуту. Перед отправкой покажу, скольким людям и как это выглядит.</p>';
+
   return `<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex">
 <title>Админка ЧКТ</title>
-<style>
-body{margin:0;background:#f4f3ef;color:#14181c;font:15px/1.45 -apple-system,Segoe UI,Roboto,sans-serif}
-.wrap{max-width:760px;margin:0 auto;padding:20px 16px 40px}
-h1{font-size:20px;margin:0 0 4px}
-.muted{color:#6b7075;font-size:13px}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:16px 0}
-.card{background:#fff;border:1px solid #e3e0d8;border-radius:12px;padding:12px}
-.card b{display:block;font-size:26px;line-height:1.1}
-.card span{font-size:12px;color:#6b7075}
-section{background:#fff;border:1px solid #e3e0d8;border-radius:12px;padding:14px;margin-top:12px}
-h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#6b7075;margin:0 0 10px}
-table{width:100%;border-collapse:collapse;font-size:14px}
-th{text-align:left;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#6b7075;font-weight:600}
-td,th{padding:6px 4px;border-top:1px solid #eeeae2}
-tr:first-child td,tr:first-child th{border-top:0}
-.num{text-align:right;position:relative}
-.bar{position:absolute;left:0;bottom:2px;height:2px;background:#1f6b4f;border-radius:2px;opacity:.5}
-.rel{display:inline-block;margin:2px 0 8px;padding:9px 14px;border-radius:10px;background:#1f6b4f;color:#fff;text-decoration:none;font-size:14px}
-</style></head><body><div class="wrap">
+<style>${ADMIN_CSS}</style></head><body><div class="wrap">
 <h1>Расписание ЧКТ</h1>
-<p class="muted">данные обновлены: ${esc(scheduleStamp)} · крон: ${esc(lastCron || "ещё не запускался")} · сборка расписания: ${esc(lastBuild || "ещё не было")}</p>
+<p class="muted">данные обновлены: ${esc(scheduleStamp)} · крон: ${esc(lastCron || "ещё не запускался")} · сборка: ${esc(lastBuild || "ещё не было")}</p>
+${flash}
+<div class="cards">
+<div class="card"><b>${total}</b><span>в боте всего<br>кто нажимал Start</span></div>
+<div class="card"><b>${withGroup}</b><span>с группой<br>реально пользуются</span></div>
+<div class="card"><b>${activeWeek}</b><span>заходили за 7 дней<br>живые в боте</span></div>
+<div class="card"><b>${appToday}</b><span>сегодня в приложении<br>открывали мини-апп</span></div>
+</div>
+<details><summary>Остальные цифры</summary>
+<p class="muted">активны сегодня: ${activeToday} · всего в приложении: ${appPeople} · браузерных устройств: ${appWeb} · заходили за 7 дней: ${appWeek} · из приложения уже в боте: ${appInBot}</p>
+<p class="muted">напоминания: ${remindOn} · сводка утром: ${digestOn} · новое расписание: ${notifyOn} · в приложении без группы: ${appNoGroup}</p>
+<p class="muted">разбивка по группам ниже.</p>
+${rows(topApp)}
+${topBot.length ? "<p class=\"muted\" style=\"margin-top:12px\">группы у бота</p>" + rows(topBot) : ""}
+</details>
+<section><h2>Рассылка</h2>
+${broadcastBlock}
+<p class="muted">последняя: ${esc(lastBroadcast || "ещё не рассылали")}</p>
+<form method="post" action="/admin?key=${key}" style="margin-top:10px">
+<label class="muted" for="ac">мой chat_id для теста (узнать: напиши боту /id)</label>
+<input id="ac" name="chat_id" value="${esc(adminChat)}" inputmode="numeric" placeholder="123456789" style="width:100%;box-sizing:border-box;padding:9px 12px;border:1px solid #e3e0d8;border-radius:10px;font:inherit;margin-top:4px">
+<button class="btn btn--ghost" name="action" value="admin_chat">Сохранить</button>
+</form>
+</section>
+<section><h2>Фидбек${fbUnread ? " · новых " + fbUnread : ""}</h2>
+${fbBlock}
+</section>
+<section><h2>Техника</h2>
+<p class="muted">вебхук: ${esc(lastWebhook || "ещё не проверял")}${lastWebhookFix ? " · чинил: " + esc(lastWebhookFix) : ""}</p>
 <p class="muted">рассылка о новом расписании: ${esc(lastAnnounce || "ещё не было")}</p>
 <p class="muted">релиз: ${esc(lastRelease || "ещё не рассылали")}${curVersion ? " · версия " + esc(curVersion) : ""}</p>
-<div class="cards">
-<div class="card"><b>${total}</b><span>пользователей бота</span></div>
-<div class="card"><b>${withGroup}</b><span>выбрали группу</span></div>
-<div class="card"><b>${activeToday}</b><span>активны сегодня</span></div>
-<div class="card"><b>${activeWeek}</b><span>активны за 7 дней</span></div>
-<div class="card"><b>${appPeople}</b><span>людей в приложении</span></div>
-<div class="card"><b>${appWeb}</b><span>браузерных устройств</span></div>
-<div class="card"><b>${appToday}</b><span>заходили сегодня</span></div>
-<div class="card"><b>${appWeek}</b><span>заходили за 7 дней</span></div>
-<div class="card"><b>${appInBot}</b><span>из них уже в боте</span></div>
-<div class="card"><b>${remindOn}</b><span>с напоминаниями</span></div>
-<div class="card"><b>${digestOn}</b><span>со сводкой утром</span></div>
-<div class="card"><b>${notifyOn}</b><span>с уведомлением о расписании</span></div>
-</div>
-<section><h2>Группы в приложении (выбрали сами)</h2>${rows(topApp)}${appNoGroup ? '<p class="muted">не выбрали группу: ' + appNoGroup + '</p>' : ""}</section>
-${curVersion && !releaseSent ? '<section><h2>версия ' + esc(curVersion) + '</h2><a class="rel" href="/release?key=' + encodeURIComponent(env.ADMIN_KEY) + "&v=" + encodeURIComponent(curVersion) + '">разослать «что нового»</a><p class="muted">уйдёт тем, у кого включено «новое расписание». Один раз на версию.</p></section>' : ""}
-<section><h2>Группы у бота</h2>${rows(topBot)}</section>
+${curVersion && !releaseSent ? '<a class="rel" href="/release?key=' + encodeURIComponent(env.ADMIN_KEY) + "&v=" + encodeURIComponent(curVersion) + '">разослать «что нового»</a>' : ""}
+</section>
 </div></body></html>`;
+}
+
+async function adminPreview(env, url, text, audience) {
+  const aud = audience === "all" ? "all" : "group";
+  const cond = aud === "all" ? "" : " WHERE grp IS NOT NULL AND notify = 1";
+  const row = await env.DB.prepare("SELECT COUNT(*) AS n FROM users" + cond).first();
+  const n = row ? Number(row.n || 0) : 0;
+  const key = esc(url.searchParams.get("key") || "");
+  return `<!doctype html><html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Проверка рассылки</title>
+<style>${ADMIN_CSS}</style></head><body><div class="wrap">
+<h1>Проверка рассылки</h1>
+<p class="muted">получателей: <b>${n}</b> (${aud === "all" ? "все, кто нажимал Start" : "выбрали группу и не выключили уведомления"})</p>
+<p class="pre">${esc(text)}</p>
+<form method="post" action="/admin?key=${key}">
+<input type="hidden" name="text" value="${esc(text)}">
+<input type="hidden" name="audience" value="${aud}">
+<button class="btn btn--ghost" name="action" value="bcast_test">Отправить себе</button>
+<button class="btn" name="action" value="bcast_send">Разослать ${n}</button>
+</form>
+<p class="muted">К сообщению добавится кнопка «Открыть расписание». Отменить можно в админке, пока очередь не дошла до конца.</p>
+<p><a class="muted" href="/admin?key=${key}">назад</a></p>
+</div></body></html>`;
+}
+
+async function adminAction(env, req, url) {
+  const form = await req.formData();
+  const action = String(form.get("action") || "");
+  const text = String(form.get("text") || "").trim();
+  const audience = String(form.get("audience") || "group");
+  const back = (m) => Response.redirect(
+    url.origin + "/admin?key=" + encodeURIComponent(env.ADMIN_KEY) + "&m=" + encodeURIComponent(m), 303);
+
+  if (action === "bcast_preview") {
+    return new Response(await adminPreview(env, url, text, audience), {
+      headers: { "content-type": "text/html; charset=utf-8", "x-robots-tag": "noindex" },
+    });
+  }
+  if (action === "bcast_send") {
+    const r = await queueBroadcast(env, text, audience);
+    return back(r.ok ? "bcast" : "bcast_fail");
+  }
+  if (action === "bcast_test") {
+    const r = await sendToAdmin(env, text);
+    return back(r.ok ? "bcast_test" : "bcast_test_no");
+  }
+  if (action === "bcast_cancel") {
+    await setMeta(env, "broadcast_queue", "");
+    return back("bcast_cancel");
+  }
+  if (action === "admin_chat") {
+    const id = String(form.get("chat_id") || "").replace(/[^0-9-]/g, "");
+    if (!id) return back("admin_chat_bad");
+    await setMeta(env, "admin_chat", id);
+    return back("admin_chat");
+  }
+  if (action === "fb_seen") {
+    const id = Number(form.get("id") || 0);
+    if (id) await env.DB.prepare("UPDATE feedback SET seen = 1 WHERE id = ?").bind(id).run();
+    return back("fb_seen");
+  }
+  if (action === "fb_reply") {
+    const id = Number(form.get("id") || 0);
+    const answer = String(form.get("answer") || "").trim().slice(0, 2000);
+    if (!id || !answer) return back("fb_reply_no");
+    const row = await env.DB.prepare("SELECT chat_id FROM feedback WHERE id = ?").bind(id).first();
+    const chatId = row && Number(row.chat_id);
+    if (!chatId) return back("fb_reply_no");
+    const r = await say(env, chatId, "Ответ на твоё сообщение:\n\n" + answer);
+    if (r && r.ok) {
+      await env.DB.prepare("UPDATE feedback SET seen = 1, answer = ? WHERE id = ?").bind(answer, id).run();
+      return back("fb_reply");
+    }
+    return back("fb_reply_no");
+  }
+  return back("");
 }
 
 /* ---------- setup ---------- */
@@ -1103,9 +1478,12 @@ export default {
     const url = new URL(req.url);
 
     if (url.pathname === "/setup") {
-      if (url.searchParams.get("key") !== env.WEBHOOK_SECRET) {
+      const key = url.searchParams.get("key") || req.headers.get("x-setup-key") || "";
+      if (!env.WEBHOOK_SECRET || key !== env.WEBHOOK_SECRET) {
         return new Response("forbidden", { status: 403 });
       }
+      await setMeta(env, "base_url", url.origin);
+      await setMeta(env, "webhook_checked", "0");
       return new Response(JSON.stringify(await setup(env, url.origin)), {
         headers: { "content-type": "application/json" },
       });
@@ -1115,7 +1493,8 @@ export default {
       if (!env.ADMIN_KEY || url.searchParams.get("key") !== env.ADMIN_KEY) {
         return new Response("forbidden", { status: 403 });
       }
-      return new Response(await adminPage(env), {
+      if (req.method === "POST") return adminAction(env, req, url);
+      return new Response(await adminPage(env, url), {
         headers: { "content-type": "text/html; charset=utf-8", "x-robots-tag": "noindex" },
       });
     }
@@ -1150,6 +1529,17 @@ export default {
       } catch (e) {}
       return new Response("ok", {
         headers: { "content-type": "text/plain", "access-control-allow-origin": "*" },
+      });
+    }
+
+    if (url.pathname === "/feedback") {
+      if (req.method !== "POST") return new Response("post only", { status: 405 });
+      let code = "error";
+      try {
+        code = await recordFeedback(env, req);
+      } catch (e) {}
+      return new Response(code, {
+        headers: { "content-type": "text/plain; charset=utf-8", "access-control-allow-origin": "*" },
       });
     }
 

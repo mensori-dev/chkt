@@ -58,6 +58,26 @@ jobs:
           echo "worker: $URL"
 
           echo "setup:"
-          curl -sS --retry 2 --retry-all-errors --retry-delay 2 --max-time 30 "$URL/setup?key=$HOOK_SECRET" \
-            || echo "note: runner cannot reach workers.dev, setup call skipped"
+          # ключ кодируем: в секрете бывают + / =, а в query они ломают значение
+          ok=""
+          got=""
+          for i in 1 2 3; do
+            sleep 3
+            body=$(curl -sS --retry 2 --retry-all-errors --retry-delay 2 --max-time 30 \
+              --get "$URL/setup" --data-urlencode "key=$HOOK_SECRET" 2>/dev/null || true)
+            echo "attempt $i: ${body:-нет ответа}"
+            if [ -n "$body" ]; then got="1"; fi
+            case "$body" in
+              *'"webhook":{"ok":true'*) ok="1"; break ;;
+              forbidden) got="1"; break ;;
+            esac
+          done
+          if [ -n "$ok" ]; then
+            echo "webhook: ok"
+          elif [ -n "$got" ]; then
+            echo "::error::воркер не принял ключ setup или Telegram отклонил вебхук"
+            exit 1
+          else
+            echo "::warning::раннер не достаёт workers.dev; воркер переставит вебхук сам в течение 5 минут"
+          fi
           echo
