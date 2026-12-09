@@ -1,4 +1,5 @@
 data/
+.token
 shots/
 __pycache__/
 *.pyc
