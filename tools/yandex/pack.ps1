@@ -9,6 +9,7 @@ Copy-Item (Join-Path $src "handler.py") $tmp
 Copy-Item (Join-Path $src "requirements.txt") $tmp
 Copy-Item (Join-Path $src "..\build.py") $tmp
 Copy-Item (Join-Path $src "..\parser.py") $tmp
+Copy-Item (Join-Path $src "..\exams.py") $tmp
 
 if (Test-Path $out) { Remove-Item $out -Force }
 Compress-Archive -Path (Join-Path $tmp "*") -DestinationPath $out -Force

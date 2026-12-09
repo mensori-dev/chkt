@@ -150,6 +150,46 @@ async function getChangelog() {
   }
 }
 
+async function getExams() {
+  try {
+    const r = await fetch(APP_URL + "exams.json?t=" + Date.now(), { cf: { cacheTtl: 300 } });
+    if (!r.ok) return null;
+    return await r.json();
+  } catch (e) {
+    return null;
+  }
+}
+
+function examsText(group, data) {
+  const today = localNow().date;
+  const list = ((data && data.entries) || [])
+    .filter((e) => e.group === group && e.date >= today)
+    .sort((a, b) => (a.date + (a.time || "")).localeCompare(b.date + (b.time || "")));
+  if (!list.length) return "";
+
+  const lines = list.map((e) => {
+    const d = new Date(e.date + "T12:00:00Z");
+    const when = d.toLocaleDateString("ru-RU", {
+      day: "numeric", month: "long", weekday: "long", timeZone: "UTC",
+    });
+    const meta = [e.room ? "каб. " + e.room : "", e.teacher || ""].filter(Boolean).join(" · ");
+    return when + (e.time ? ", " + e.time : "") + "\n" + e.subject + (meta ? "\n" + meta : "");
+  });
+
+  return "Экзамены · " + group + "\n\n" + lines.join("\n\n");
+}
+
+async function sendExams(env, chatId) {
+  const u = await getUser(env, chatId);
+  if (!u || !u.grp) {
+    const p = await pickerKb(env, null);
+    await say(env, chatId, "Сначала выбери группу, тогда покажу экзамены:", p.kb);
+    return;
+  }
+  const text = examsText(u.grp, await getExams());
+  await say(env, chatId, text || "У группы " + u.grp + " впереди экзаменов нет.", appButton());
+}
+
 function roomOf(l) {
   const r = (l.room || "").trim();
   return r && r !== "-" && r !== "—" ? r : "";
@@ -442,6 +482,7 @@ function settingsKb(u) {
         { text: "На сегодня", callback_data: "day:today" },
         { text: "На завтра", callback_data: "day:tomorrow" },
       ],
+      [{ text: "Экзамены", callback_data: "exams" }],
       [{ text: "Группа: " + g, callback_data: "gp" }],
       [{ text: "Уведомления · " + n + " из 4", callback_data: "notif" }],
       [
@@ -577,6 +618,11 @@ async function onMessage(env, msg) {
     return;
   }
 
+  if (cmd === "/экзамены" || cmd === "/exams" || text.toLowerCase() === "экзамены") {
+    await sendExams(env, chatId);
+    return;
+  }
+
   if (cmd === "/stop") {
     await env.DB.prepare("UPDATE users SET remind = 0, digest = 0, notify = 0, after_next = 0 WHERE chat_id = ?").bind(chatId).run();
     const u = await getUser(env, chatId);
@@ -644,6 +690,11 @@ async function onCallback(env, cb) {
   if (data === "menu") {
     const u = await getUser(env, chatId);
     await say(env, chatId, settingsText(u), settingsKb(u));
+    return;
+  }
+
+  if (data === "exams") {
+    await sendExams(env, chatId);
     return;
   }
 

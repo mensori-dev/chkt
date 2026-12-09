@@ -461,12 +461,24 @@ function renderSnow() {
 /* ---------- что нового ---------- */
 
 let changelog = null;
+let exams = null;
 
 async function loadChangelog() {
   try {
     const r = await fetch("changelog.json?t=" + Date.now(), { cache: "no-store" });
     if (!r.ok) return null;
     return await r.json();
+  } catch (e) {
+    return null;
+  }
+}
+
+async function loadExams() {
+  try {
+    const r = await fetch("exams.json?t=" + Date.now(), { cache: "no-store" });
+    if (!r.ok) return null;
+    const j = await r.json();
+    return j && Array.isArray(j.entries) ? j : null;
   } catch (e) {
     return null;
   }
@@ -847,6 +859,42 @@ function renderOffline() {
 
 /* ---------- настройки: экран ---------- */
 
+function renderExams() {
+  const card = $("examsCard");
+  if (!card) return;
+  const g = state.chosenGroup;
+  if (!exams || !g) {
+    card.hidden = true;
+    return;
+  }
+
+  const today = isoToday();
+  const tomorrow = isoPlus(1);
+  const list = exams.entries
+    .filter((e) => e.group === g && e.date >= today)
+    .sort((a, b) => (a.date + (a.time || "")).localeCompare(b.date + (b.time || "")));
+
+  if (!list.length) {
+    card.hidden = true;
+    return;
+  }
+
+  card.hidden = false;
+  $("examsHint").textContent = g + (exams.period ? " · " + exams.period : "");
+  $("examsList").innerHTML = list.map((e) => {
+    const d = new Date(e.date + "T12:00:00");
+    const when = DAYS_FULL[d.getDay()] + ", " + d.getDate() + " " + MONTHS_GEN[d.getMonth()];
+    const badge = e.date === today ? "сегодня" : e.date === tomorrow ? "завтра" : "";
+    const meta = [e.room ? "каб. " + e.room : "", e.teacher || ""].filter(Boolean).join(" · ");
+    return '<div class="exam">' +
+      '<div class="exam__when">' + esc(when) + (e.time ? ", " + esc(e.time) : "") +
+      (badge ? ' <span class="exam__badge">' + badge + "</span>" : "") + "</div>" +
+      '<div class="exam__subject">' + esc(e.subject) + "</div>" +
+      (meta ? '<div class="exam__meta">' + esc(meta) + "</div>" : "") +
+      "</div>";
+  }).join("");
+}
+
 function renderMore() {
   const pick = (id, attr, value) => {
     const box = $(id);
@@ -928,6 +976,7 @@ function pickGroup(g) {
   renderToday(false);
   renderWeek(false);
   renderMore();
+  renderExams();
   sendVisit();
 }
 
@@ -1317,6 +1366,7 @@ async function start() {
   if (!ok) return;
 
   changelog = await loadChangelog();
+  exams = await loadExams();
   renderNews();
 
   const groups = allGroups();
@@ -1336,6 +1386,7 @@ async function start() {
   renderWeek(false);
   renderCalls();
   renderMore();
+  renderExams();
   maybeShowNews();
   tickHero();
   setInterval(tickHero, 1000);
