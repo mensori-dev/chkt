@@ -21,6 +21,7 @@ const DIGEST_PRESETS = [390, 420, 450, 480, 510, 540]; // 6:30 … 9:00
 const REMIND_PRESETS = [10, 15, 30, 60];
 const AFTER_WINDOW = 10; // минут после конца пары, чтобы прислать «куда дальше»
 const SEND_LIMIT = 45;   // сообщений за один запуск крона (free-план: 50 подзапросов)
+const GROUP_DEFAULT_AT = 450; // группам по умолчанию сводка в 7:30
 
 /* ---------- телеграм ---------- */
 
@@ -39,6 +40,13 @@ async function tg(env, method, body) {
 
 function appButton() {
   return { inline_keyboard: [[{ text: "Открыть расписание", web_app: { url: APP_URL } }]] };
+}
+
+// В группах web_app-кнопка не открывается, поэтому там обычная ссылка.
+// Страница сама знает группу из ?g= и работает в браузере.
+function groupAppButton(grp) {
+  const url = grp ? APP_URL + "?g=" + encodeURIComponent(grp) : APP_URL;
+  return { inline_keyboard: [[{ text: "Открыть расписание", url }]] };
 }
 
 function say(env, chatId, text, markup) {
@@ -390,7 +398,8 @@ async function meta(env, key) {
 function welcomeText() {
   return "Расписание ЧКТ\n\n" +
     "Выбери группу, и покажу, что идёт сейчас, сколько осталось и что дальше. Расписание открывается кнопкой, данные с сайта техникума.\n\n" +
-    "Напоминание придёт заранее, время настраивается. Утром — сводка на день, время тоже можно выбрать. Когда выложат новое расписание или поменяют пары, пришлю сообщение с изменениями. Каждое можно выключить.";
+    "Напоминание придёт заранее, время настраивается. Утром — сводка на день, время тоже можно выбрать. Когда выложат новое расписание или поменяют пары, пришлю сообщение с изменениями. Каждое можно выключить.\n\n" +
+    "Можно добавить меня в чат группы: если в названии есть код группы, расписание будет приходить туда каждый день.";
 }
 
 function settingsText(u) {
@@ -491,7 +500,10 @@ function settingsKb(u) {
         { text: "Поделиться расписанием", callback_data: "share" },
         { text: "Что нового", callback_data: "news" },
       ],
-      [{ text: "Написать нам", callback_data: "fb" }],
+      [
+        { text: "Добавить в группу", callback_data: "addgroup" },
+        { text: "Написать нам", callback_data: "fb" },
+      ],
     ],
   };
 }
@@ -504,23 +516,24 @@ function menuKb() {
   };
 }
 
-async function pickerKb(env, prefix) {
+async function pickerKb(env, prefix, ns) {
   const groups = groupsOf(await getSchedule());
+  const group = ns === "group";
   if (!prefix) {
     const prefixes = [...new Set(groups.map((g) => String(g).split("-")[0]))]
       .sort((a, b) => a.localeCompare(b, "ru"));
     const rows = [];
     for (let i = 0; i < prefixes.length; i += 4) {
-      rows.push(prefixes.slice(i, i + 4).map((p) => ({ text: p, callback_data: "g:" + p })));
+      rows.push(prefixes.slice(i, i + 4).map((p) => ({ text: p, callback_data: (group ? "gdir:" : "g:") + p })));
     }
     return { text: "Выбери направление:", kb: { inline_keyboard: rows } };
   }
   const list = groups.filter((g) => String(g).startsWith(prefix + "-")).sort((a, b) => a.localeCompare(b, "ru"));
   const rows = [];
   for (let i = 0; i < list.length; i += 3) {
-    rows.push(list.slice(i, i + 3).map((g) => ({ text: g, callback_data: "s:" + g })));
+    rows.push(list.slice(i, i + 3).map((g) => ({ text: g, callback_data: (group ? "gset:" : "s:") + g })));
   }
-  rows.push([{ text: "Назад", callback_data: "gp" }]);
+  rows.push([{ text: "Назад", callback_data: group ? "gmenu" : "gp" }]);
   return { text: "Группа " + prefix + ", выбери свою:", kb: { inline_keyboard: rows } };
 }
 
@@ -540,6 +553,126 @@ function examLineFor(group, data, date) {
   if (!e) return "";
   return "Экзамен" + (e.time ? " в " + e.time : "") + ": " + e.subject +
     (e.room ? ", каб. " + e.room : "");
+}
+
+/* ---------- группы ---------- */
+
+// Код группы из названия чата. Границы нужны, чтобы «Т-11» не находился
+// внутри «СТ-11», а «Ю-11» не совпадал с «Ю-111».
+function groupInTitle(code, title) {
+  const c = String(code || "").trim();
+  if (!c) return false;
+  const body = c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace("-", "[-\\s]?");
+  const re = new RegExp("(^|[^0-9A-Za-zА-Яа-яЁё])" + body + "(?![0-9])", "i");
+  return re.test(String(title || ""));
+}
+
+async function guessGroupForTitle(env, title) {
+  const hits = groupsOf(await getSchedule()).filter((g) => groupInTitle(g, title));
+  return hits.length === 1 ? hits[0] : null;
+}
+
+function groupAt(g) {
+  const n = Number(g && g.digest_at);
+  return Number.isFinite(n) && n >= 0 ? n : GROUP_DEFAULT_AT;
+}
+
+function getGroupChat(env, chatId) {
+  return env.DB.prepare("SELECT * FROM group_chats WHERE chat_id = ?").bind(chatId).first();
+}
+
+function deactivateGroup(env, chatId) {
+  return env.DB.prepare("UPDATE group_chats SET active = 0 WHERE chat_id = ?").bind(chatId).run();
+}
+
+async function ensureGroupChat(env, chat) {
+  const lp = localNow();
+  await env.DB.prepare(
+    "INSERT INTO group_chats (chat_id, title, digest, digest_at, notify, active, created, last_seen) " +
+    "VALUES (?, ?, 1, ?, 1, 1, ?, ?) ON CONFLICT(chat_id) DO UPDATE SET " +
+    "title = excluded.title, active = 1, last_seen = excluded.last_seen"
+  ).bind(chat.id, chat.title || "", GROUP_DEFAULT_AT, lp.date, lp.date).run();
+  return getGroupChat(env, chat.id);
+}
+
+async function isChatAdmin(env, chatId, userId) {
+  if (!chatId || !userId) return false;
+  const r = await tg(env, "getChatMember", { chat_id: chatId, user_id: userId });
+  const st = r && r.ok && r.result && r.result.status;
+  return st === "creator" || st === "administrator";
+}
+
+function groupWelcomeText(grp) {
+  return "Привет! Я расписание ЧКТ.\n\n" +
+    (grp ? "Похоже, это чат группы " + grp + ". " : "") +
+    "Каждый день пришлю расписание на сегодня, а если на сайте поменяют пары — сообщу.\n\n" +
+    "Настраивать может администратор чата.";
+}
+
+function groupSettingsText(g) {
+  const on = (v) => (v ? "вкл" : "выкл");
+  return "Расписание ЧКТ · " + (g && g.grp ? g.grp : "группа не выбрана") + "\n\n" +
+    "Утренняя сводка: " + on(g && g.digest) + ", " + hhmm(groupAt(g)) + "\n" +
+    "Новое расписание и замены: " + on(g && g.notify) + "\n\n" +
+    "Настраивать может администратор чата.";
+}
+
+function groupSettingsKb(g) {
+  return {
+    inline_keyboard: [
+      [
+        { text: "Прислать сейчас", callback_data: "gnow" },
+        { text: "Время сводки", callback_data: "gtime" },
+      ],
+      [
+        { text: "Сводка: " + (g && g.digest ? "вкл" : "выкл"), callback_data: "gdig" },
+        { text: "Изменения: " + (g && g.notify ? "вкл" : "выкл"), callback_data: "gnotify" },
+      ],
+      [{ text: "Сменить группу", callback_data: "gpick" }],
+    ],
+  };
+}
+
+function groupTimePage(g) {
+  return "Сводка утром\n\n" +
+    (g && g.digest ? "Сейчас: " + hhmm(groupAt(g)) + ", включена." : "Сейчас выключена.") + "\n" +
+    "Приходит раз в день, когда на сегодня есть пары.";
+}
+
+function groupTimeKb(g) {
+  const on = g && g.digest;
+  const cur = groupAt(g);
+  const row = DIGEST_PRESETS.map((m) => presetBtn(hhmm(m), "gt:" + m, on && cur === m));
+  return {
+    inline_keyboard: [
+      row.slice(0, 3),
+      row.slice(3),
+      [{ text: "Назад", callback_data: "gmenu" }],
+    ],
+  };
+}
+
+function groupDayText(date, grp, lessons, day, tomorrow) {
+  const when = tomorrow ? "Завтра" : "Сегодня";
+  if (!day) return when + " расписания пока нет. Как появится, пришлю.";
+  if (!lessons.length) return when + ", " + fmtDay(date) + ", " + grp + ": пар нет.";
+  const lines = lessons.map((l) =>
+    l.n + ". " + l.time + " " + l.subject + (roomOf(l) ? ", каб. " + roomOf(l) : ""));
+  return when + ", " + fmtDay(date) + ", " + grp + ":\n" + lines.join("\n");
+}
+
+async function sendGroupDay(env, chatId, grp, offset) {
+  const lp = localNow();
+  let date = lp.date;
+  if (offset) {
+    const d = new Date(lp.date + "T12:00:00Z");
+    d.setUTCDate(d.getUTCDate() + offset);
+    date = d.toISOString().slice(0, 10);
+  }
+  const sched = await getSchedule();
+  const day = ((sched && sched.days) || []).find((d) => d.date === date) || null;
+  const lessons = ((day && day.groups[grp]) || []).filter((l) => l.n > 0);
+  await say(env, chatId, groupDayText(date, grp, lessons, day, !!offset), groupAppButton(grp));
 }
 
 /* ---------- сообщения ---------- */
@@ -767,6 +900,17 @@ async function onCallback(env, cb) {
     return;
   }
 
+  if (data === "addgroup") {
+    const bu = await botUsername(env);
+    const url = bu ? "https://t.me/" + bu + "?startgroup=true" : "";
+    await say(env, chatId,
+      url
+        ? "Добавь меня в чат группы, и расписание будет приходить туда. Если код группы есть в названии чата, я подставлю его сам, иначе попрошу выбрать."
+        : "Не смог узнать свою ссылку. Попробуй ещё раз позже.",
+      url ? { inline_keyboard: [[{ text: "Добавить в группу", url }]] } : undefined);
+    return;
+  }
+
   if (data === "fb_cancel") {
     await setMeta(env, "fb:" + chatId, "");
     const u = await getUser(env, chatId);
@@ -859,6 +1003,207 @@ async function onCallback(env, cb) {
     const fresh = await getUser(env, chatId);
     await editOrSay(env, chatId, cb, notifText(fresh), notifKb(fresh));
     return;
+  }
+}
+
+/* ---------- группы: добавление, команды и настройки ---------- */
+
+async function onMembership(env, m) {
+  const chat = m && m.chat;
+  if (!chat || (chat.type !== "group" && chat.type !== "supergroup")) return;
+
+  const status = m.new_chat_member && m.new_chat_member.status;
+  const old = m.old_chat_member && m.old_chat_member.status;
+  const wasIn = old === "member" || old === "administrator" || old === "restricted";
+
+  if (status !== "member" && status !== "administrator") {
+    await deactivateGroup(env, chat.id);
+    return;
+  }
+
+  const existing = await getGroupChat(env, chat.id);
+  if (existing) {
+    await env.DB.prepare("UPDATE group_chats SET title = ?, active = 1, last_seen = ? WHERE chat_id = ?")
+      .bind(chat.title || "", localNow().date, chat.id).run();
+    // Повышение до админа или снятие ограничения не повод здороваться заново.
+    if (wasIn) return;
+    if (existing.grp) {
+      await say(env, chat.id,
+        "Я снова в чате. Расписание для " + existing.grp + " будет приходить как раньше.",
+        groupSettingsKb(existing));
+    } else {
+      const p = await pickerKb(env, null, "group");
+      await say(env, chat.id, groupWelcomeText("") + "\n\n" + p.text, p.kb);
+    }
+    return;
+  }
+
+  // Строки может не быть, если бот уже был в чате до появления таблицы.
+  if (wasIn) {
+    await ensureGroupChat(env, chat);
+    return;
+  }
+
+  const guess = await guessGroupForTitle(env, chat.title);
+  await ensureGroupChat(env, chat);
+
+  if (guess) {
+    await env.DB.prepare("UPDATE group_chats SET grp = ? WHERE chat_id = ?").bind(guess, chat.id).run();
+    await say(env, chat.id,
+      groupWelcomeText(guess) + "\n\nЕсли это не так, нажми «Другая группа».",
+      {
+        inline_keyboard: [[
+          { text: "Всё верно", callback_data: "gmenu" },
+          { text: "Другая группа", callback_data: "gpick" },
+        ]],
+      });
+    return;
+  }
+
+  const p = await pickerKb(env, null, "group");
+  await say(env, chat.id, groupWelcomeText("") + "\n\n" + p.text, p.kb);
+}
+
+async function onGroupMessage(env, msg) {
+  const chat = msg && msg.chat;
+  if (!chat || (chat.type !== "group" && chat.type !== "supergroup")) return;
+
+  const text = String(msg.text || "").trim();
+  if (!text) return;
+
+  let g = await getGroupChat(env, chat.id);
+  if (!g) g = await ensureGroupChat(env, chat);
+
+  const lp = localNow();
+  await env.DB.prepare("UPDATE group_chats SET title = ?, last_seen = ? WHERE chat_id = ?")
+    .bind(chat.title || "", lp.date, chat.id).run();
+
+  const first = text.split(/\s+/)[0] || "";
+  const cmd = first.replace(/@\w+$/i, "").toLowerCase();
+  const arg = text.split(/\s+/).slice(1).join(" ").trim();
+
+  // Ссылка «добавить в группу» умеет передавать группу: /start Ю-11.
+  if (cmd === "/start" && arg) {
+    const want = groupsOf(await getSchedule()).find((x) => normGroup(x) === normGroup(arg));
+    if (want) {
+      await env.DB.prepare("UPDATE group_chats SET grp = ? WHERE chat_id = ?").bind(want, chat.id).run();
+      g = await getGroupChat(env, chat.id);
+    }
+  }
+
+  if (cmd === "/start" || cmd === "/help" || cmd === "/меню" || cmd === "/menu") {
+    if (g.grp) {
+      await say(env, chat.id, groupSettingsText(g), groupSettingsKb(g));
+    } else {
+      const p = await pickerKb(env, null, "group");
+      await say(env, chat.id, groupWelcomeText("") + "\n\n" + p.text, p.kb);
+    }
+    return;
+  }
+
+  if (cmd === "/group" || cmd === "/settings" || cmd === "/настройки") {
+    if (g.grp) {
+      await say(env, chat.id, groupSettingsText(g), groupSettingsKb(g));
+    } else {
+      const p = await pickerKb(env, null, "group");
+      await say(env, chat.id, p.text, p.kb);
+    }
+    return;
+  }
+
+  const today = cmd === "/сегодня" || cmd === "/today";
+  const tomorrow = cmd === "/завтра" || cmd === "/tomorrow";
+  if (today || tomorrow) {
+    if (!g.grp) {
+      const p = await pickerKb(env, null, "group");
+      await say(env, chat.id, "Сначала выбери группу:\n\n" + p.text, p.kb);
+      return;
+    }
+    await sendGroupDay(env, chat.id, g.grp, tomorrow ? 1 : 0);
+  }
+}
+
+async function onGroupCallback(env, cb) {
+  const chat = cb.message && cb.message.chat;
+  if (!chat) return;
+  const chatId = chat.id;
+  const data = cb.data || "";
+  const needsAdmin = data.startsWith("gset:") || data.startsWith("gt:") ||
+    data === "gdig" || data === "gnotify" || data === "gnow";
+
+  if (needsAdmin && !(await isChatAdmin(env, chatId, cb.from && cb.from.id))) {
+    await tg(env, "answerCallbackQuery", {
+      callback_query_id: cb.id,
+      text: "Настраивать может администратор чата",
+      show_alert: true,
+    });
+    return;
+  }
+  await tg(env, "answerCallbackQuery", { callback_query_id: cb.id });
+
+  let g = await getGroupChat(env, chatId);
+  if (!g) g = await ensureGroupChat(env, chat);
+
+  if (data === "gmenu") {
+    await editOrSay(env, chatId, cb, groupSettingsText(g), groupSettingsKb(g));
+    return;
+  }
+
+  if (data === "gpick") {
+    const p = await pickerKb(env, null, "group");
+    await say(env, chatId, p.text, p.kb);
+    return;
+  }
+
+  if (data.startsWith("gdir:")) {
+    const p = await pickerKb(env, data.slice(5), "group");
+    await say(env, chatId, p.text, p.kb);
+    return;
+  }
+
+  if (data.startsWith("gset:")) {
+    const want = data.slice(5);
+    const found = groupsOf(await getSchedule()).find((x) => x === want);
+    if (!found) {
+      const p = await pickerKb(env, null, "group");
+      await say(env, chatId, "Такой группы в расписании нет. Выбери заново:\n\n" + p.text, p.kb);
+      return;
+    }
+    await env.DB.prepare("UPDATE group_chats SET grp = ? WHERE chat_id = ?").bind(found, chatId).run();
+    g = await getGroupChat(env, chatId);
+    await editOrSay(env, chatId, cb, "Готово: " + found + ".\n\n" + groupSettingsText(g), groupSettingsKb(g));
+    return;
+  }
+
+  if (data === "gtime") {
+    await editOrSay(env, chatId, cb, groupTimePage(g), groupTimeKb(g));
+    return;
+  }
+
+  if (data.startsWith("gt:")) {
+    const m = Number(data.slice(3));
+    if (!DIGEST_PRESETS.includes(m)) return;
+    await env.DB.prepare("UPDATE group_chats SET digest_at = ?, digest = 1 WHERE chat_id = ?").bind(m, chatId).run();
+    g = await getGroupChat(env, chatId);
+    await editOrSay(env, chatId, cb, groupTimePage(g), groupTimeKb(g));
+    return;
+  }
+
+  if (data === "gdig" || data === "gnotify") {
+    const field = data === "gdig" ? "digest" : "notify";
+    await env.DB.prepare("UPDATE group_chats SET " + field + " = ? WHERE chat_id = ?").bind(g[field] ? 0 : 1, chatId).run();
+    g = await getGroupChat(env, chatId);
+    await editOrSay(env, chatId, cb, groupSettingsText(g), groupSettingsKb(g));
+    return;
+  }
+
+  if (data === "gnow") {
+    if (!g.grp) {
+      const p = await pickerKb(env, null, "group");
+      await say(env, chatId, "Сначала выбери группу:\n\n" + p.text, p.kb);
+      return;
+    }
+    await sendGroupDay(env, chatId, g.grp, 0);
   }
 }
 
@@ -1010,19 +1355,67 @@ async function runAnnounce(env) {
     }
   }
 
+  // Те же изменения уходят в чаты групп. Их немного, поэтому лимит отдельный,
+  // а отметки пишем одной пачкой, чтобы не тратить подзапросы.
+  const gdue = (await env.DB.prepare(
+    "SELECT chat_id, grp FROM group_chats WHERE active = 1 AND notify = 1 AND grp IN (" + marks + ") " +
+    "AND NOT EXISTS (SELECT 1 FROM announce_sent a WHERE a.chat_id = group_chats.chat_id AND a.announce_id = ?) " +
+    "ORDER BY chat_id LIMIT 10"
+  ).bind(...q.groups, q.id).all()).results;
+
+  let gsent = 0;
+  const gmarks = [];
+  for (const g of gdue) {
+    let texts = cache.get(g.grp);
+    if (!texts) {
+      texts = buildMessages(q.entries || [], g.grp);
+      cache.set(g.grp, texts);
+    }
+    if (!texts.length) {
+      gmarks.push(g.chat_id);
+      continue;
+    }
+
+    let ok = true;
+    for (const t of texts) {
+      const r = await say(env, g.chat_id, t, groupAppButton(g.grp));
+      if (r && r.ok) continue;
+      const code = r && r.error_code;
+      if (code === 400 || code === 403) {
+        await deactivateGroup(env, g.chat_id);
+        continue;
+      }
+      ok = false;
+      break;
+    }
+    if (ok) {
+      gmarks.push(g.chat_id);
+      gsent++;
+    }
+  }
+  if (gmarks.length) {
+    await env.DB.batch(gmarks.map((c) =>
+      env.DB.prepare("INSERT OR IGNORE INTO announce_sent (chat_id, announce_id) VALUES (?, ?)").bind(c, q.id)
+    ));
+  }
+
   const left = await env.DB.prepare(
     "SELECT COUNT(*) AS n FROM users u WHERE u.notify = 1 AND u.grp IN (" + marks + ") " +
     "AND NOT EXISTS (SELECT 1 FROM announce_sent a WHERE a.chat_id = u.chat_id AND a.announce_id = ?)"
   ).bind(...q.groups, q.id).first();
+  const gleft = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM group_chats WHERE active = 1 AND notify = 1 AND grp IN (" + marks + ") " +
+    "AND NOT EXISTS (SELECT 1 FROM announce_sent a WHERE a.chat_id = group_chats.chat_id AND a.announce_id = ?)"
+  ).bind(...q.groups, q.id).first();
 
-  q.sent = (q.sent || 0) + sent;
-  if (!left || !Number(left.n)) {
+  q.sent = (q.sent || 0) + sent + gsent;
+  if ((!left || !Number(left.n)) && (!gleft || !Number(gleft.n))) {
     await setMeta(env, "announce_queue", "");
     await setMeta(env, "last_announce", q.at + ", групп " + q.groups.length + ", отправлено " + q.sent);
   } else {
     await setMeta(env, "announce_queue", JSON.stringify(q));
   }
-  return sent;
+  return sent + gsent;
 }
 
 /* ---------- крон: рассылка релиза ---------- */
@@ -1168,6 +1561,19 @@ async function sendToAdmin(env, text) {
   return { ok: !!(r && r.ok), error: r && r.description };
 }
 
+// Имя бота нужно для ссылки «добавить в группу». setup кладёт его в meta,
+// но если меты нет, спросим у Телеграма один раз и запомним.
+async function botUsername(env) {
+  let u = await meta(env, "bot_username");
+  if (u) return u;
+  const r = await tg(env, "getMe", {});
+  if (r && r.ok && r.result && r.result.username) {
+    u = r.result.username;
+    await setMeta(env, "bot_username", u);
+  }
+  return u || "";
+}
+
 // Вебхук лечит себя сам: если Телеграм жалуется или адрес не тот,
 // ставим заново с нашим секретом. Раз в пять минут, чтобы не зря дёргать API.
 async function ensureWebhook(env) {
@@ -1187,11 +1593,13 @@ async function ensureWebhook(env) {
 
   const base = ((await meta(env, "base_url")) || SELF_FALLBACK).replace(/\/+$/, "");
   const want = base + "/";
-  if (env.WEBHOOK_SECRET && (r.url !== want || r.last_error_message)) {
+  const allowed = Array.isArray(r.allowed_updates) ? r.allowed_updates : [];
+  const missing = allowed.length > 0 && !allowed.includes("my_chat_member");
+  if (env.WEBHOOK_SECRET && (r.url !== want || r.last_error_message || missing)) {
     const fix = await tg(env, "setWebhook", {
       url: want,
       secret_token: env.WEBHOOK_SECRET,
-      allowed_updates: ["message", "callback_query"],
+      allowed_updates: ["message", "callback_query", "my_chat_member"],
     });
     const lp = localNow();
     await setMeta(env, "last_webhook_fix",
@@ -1202,6 +1610,48 @@ async function ensureWebhook(env) {
 
 
 /* ---------- крон: напоминания и сводка ---------- */
+
+// Утренняя сводка в чаты групп. Окно десять минут, как у людей: если
+// в минуту не влезли в SEND_LIMIT, остаток уйдёт следующим запуском.
+async function runGroupDigest(env, day, lp, limit, examData) {
+  if (!day || limit <= 0) return 0;
+
+  const due = (await env.DB.prepare(
+    "SELECT chat_id, grp FROM group_chats WHERE active = 1 AND digest = 1 AND grp IS NOT NULL " +
+    "AND COALESCE(digest_at, ?) > ? AND COALESCE(digest_at, ?) <= ? " +
+    "AND NOT EXISTS (SELECT 1 FROM digest_sent d WHERE d.chat_id = group_chats.chat_id AND d.day = ?) " +
+    "ORDER BY chat_id LIMIT 20"
+  ).bind(GROUP_DEFAULT_AT, lp.minutes - 10, GROUP_DEFAULT_AT, lp.minutes, lp.date).all()).results;
+  if (!due.length) return 0;
+
+  const exams = examData || await getExams();
+  const marks = [];
+  let sent = 0;
+  for (const g of due) {
+    if (sent >= limit) break;
+    const lessons = (day.groups[g.grp] || []).filter((l) => l.n > 0);
+    const notes = [];
+    const todayExam = examLineFor(g.grp, exams, lp.date);
+    if (todayExam) notes.push(todayExam);
+    const tomorrowExam = examLineFor(g.grp, exams, isoDaysAgo(-1));
+    if (tomorrowExam) notes.push("Завтра " + tomorrowExam);
+    const text = "Расписание · " + g.grp + "\n\n" + digestText(lp.date, lessons, day, notes.join("\n"));
+    const r = await say(env, g.chat_id, text, groupAppButton(g.grp));
+    if (r && r.ok) {
+      marks.push(g.chat_id);
+      sent++;
+    } else if (r && (r.error_code === 400 || r.error_code === 403)) {
+      await deactivateGroup(env, g.chat_id);
+    }
+  }
+  if (marks.length) {
+    await env.DB.batch(marks.map((c) =>
+      env.DB.prepare("INSERT OR IGNORE INTO digest_sent (chat_id, day) VALUES (?, ?)").bind(c, lp.date)
+    ));
+    await setMeta(env, "last_group_digest", lp.date + " " + lp.hhmm + ", групп " + marks.length);
+  }
+  return sent;
+}
 
 async function runCron(env) {
   const lp = localNow();
@@ -1220,6 +1670,7 @@ async function runCron(env) {
   let sent = await runRelease(env);
   sent += await runBroadcast(env);
   sent += await runAnnounce(env);
+  let examData = null;
 
   if (day) {
     const doneRows = (await env.DB.prepare("SELECT chat_id, n FROM reminded WHERE day = ?").bind(lp.date).all()).results;
@@ -1314,10 +1765,8 @@ async function runCron(env) {
       "AND NOT EXISTS (SELECT 1 FROM digest_sent d WHERE d.chat_id = u.chat_id AND d.day = ?) LIMIT 30"
     ).bind(lp.minutes - 10, lp.minutes, lp.date).all()).results;
 
-    let examData = null;
     if (due.length) examData = await getExams();
     const tomorrow = isoDaysAgo(-1);
-
     const okIds = [];
     for (const u of due) {
       const lessons = day ? (day.groups[u.grp] || []).filter((l) => l.n > 0) : [];
@@ -1336,6 +1785,8 @@ async function runCron(env) {
     }
     sent += okIds.length;
   }
+
+  sent += await runGroupDigest(env, day, lp, Math.max(0, SEND_LIMIT - sent), examData);
 
   // поздравление с Новым годом, 31 декабря с 10:00 до 11:00, один раз
   if (lp.date.endsWith("-12-31") && lp.minutes >= 600 && lp.minutes < 660) {
@@ -1565,6 +2016,7 @@ const FLASH = {
   fb_reply_no: "Ответ не ушёл: человек заблокировал бота или писал без Телеграма.",
   admin_chat: "chat_id сохранён.",
   admin_chat_bad: "chat_id должен быть числом.",
+  group_toggle: "Группа обновлена.",
   src_reset: "Ключ проверки сброшен. Следующий отчёт функции задаст новый.",
 };
 
@@ -1595,6 +2047,9 @@ async function adminPage(env, url) {
   const topBot = await many("SELECT grp, COUNT(*) AS n FROM users WHERE grp IS NOT NULL GROUP BY grp ORDER BY n DESC LIMIT 12");
   const fbUnread = await one("SELECT COUNT(*) AS n FROM feedback WHERE seen = 0");
   const fbList = await many("SELECT * FROM feedback ORDER BY seen ASC, id DESC LIMIT 30");
+  const groupActive = await one("SELECT COUNT(*) AS n FROM group_chats WHERE active = 1");
+  const groupReady = await one("SELECT COUNT(*) AS n FROM group_chats WHERE active = 1 AND grp IS NOT NULL");
+  const groupList = await many("SELECT * FROM group_chats ORDER BY active DESC, created DESC LIMIT 40");
 
   const iso24 = new Date(Date.now() - 86400000).toISOString();
   const iso7 = new Date(Date.now() - 7 * 86400000).toISOString();
@@ -1614,6 +2069,8 @@ async function adminPage(env, url) {
   const lastBroadcast = await meta(env, "last_broadcast");
   const lastWebhook = await meta(env, "last_webhook");
   const lastWebhookFix = await meta(env, "last_webhook_fix");
+  const lastGroupDigest = await meta(env, "last_group_digest");
+  const botUser = await botUsername(env);
   const adminChat = await meta(env, "admin_chat");
   const cl = await getChangelog();
   const curVersion = cl && cl.current ? cl.current : "";
@@ -1672,6 +2129,25 @@ async function adminPage(env, url) {
       (f.seen ? "" : '<button class="btn btn--ghost" name="action" value="fb_seen">Прочитано</button>') +
       "</form></div>";
   }).join("") : '<p class="muted">Пока ни одного сообщения. Как появится, будет здесь.</p>';
+
+  const groupBlock = groupList.length
+    ? '<table><tr><th>чат</th><th>группа</th><th>сводка</th><th>изменения</th><th></th></tr>' +
+      groupList.map((g) =>
+        "<tr><td>" + esc(g.title || g.chat_id) + "</td>" +
+        "<td>" + esc(g.grp || "не выбрана") + "</td>" +
+        "<td>" + (g.digest ? hhmm(groupAt(g)) : "выкл") + "</td>" +
+        "<td>" + (g.notify ? "вкл" : "выкл") + "</td>" +
+        '<td class="num"><form method="post" action="/admin?key=' + key + '">' +
+        '<input type="hidden" name="chat_id" value="' + Number(g.chat_id) + '">' +
+        '<button class="btn btn--ghost" name="action" value="group_toggle">' +
+        (g.active ? "Выключить" : "Включить") + "</button></form></td></tr>").join("") +
+      "</table>"
+    : '<p class="muted">Бота пока не добавляли в чаты. Как добавят, чат появится здесь.</p>';
+
+  const addGroupLink = botUser
+    ? '<p class="muted">Добавить в чат: <a href="https://t.me/' + esc(botUser) +
+      '?startgroup=true" target="_blank" rel="noopener">t.me/' + esc(botUser) + "</a></p>"
+    : "";
 
   const broadcastBlock = bq
     ? '<p><b>' + Number(bq.sent || 0) + " из " + Number(bq.total || 0) + "</b> отправлено · поставлено " + esc(bq.at || "") + "</p>" +
@@ -1784,6 +2260,11 @@ ${refreshJs}
 ${rows(topApp)}
 ${topBot.length ? "<p class=\"muted\" style=\"margin-top:12px\">группы у бота</p>" + rows(topBot) : ""}
 </details>
+<details><summary>Группы · ${groupActive}</summary>
+<p class="muted">чатов: ${groupActive}, с выбранной группой: ${groupReady}${lastGroupDigest ? " · последняя сводка: " + esc(lastGroupDigest) : ""}</p>
+${addGroupLink}
+${groupBlock}
+</details>
 <section><h2>Рассылка</h2>
 ${broadcastBlock}
 <p class="muted">последняя: ${esc(lastBroadcast || "ещё не рассылали")}</p>
@@ -1862,6 +2343,11 @@ async function adminAction(env, req, url) {
     await setMeta(env, "admin_chat", id);
     return back("admin_chat");
   }
+  if (action === "group_toggle") {
+    const id = Number(form.get("chat_id") || 0);
+    if (id) await env.DB.prepare("UPDATE group_chats SET active = 1 - active WHERE chat_id = ?").bind(id).run();
+    return back("group_toggle");
+  }
   if (action === "src_reset") {
     await setMeta(env, "refresh_key", "");
     return back("src_reset");
@@ -1898,8 +2384,12 @@ async function setup(env, origin) {
   });
   out.desc = await tg(env, "setMyDescription", {
     description:
-      "Расписание занятий ЧКТ без PDF. Выбери группу один раз: покажем, что идёт сейчас, сколько осталось, что дальше и вся неделя. Данные с официального сайта техникума.",
+      "Расписание занятий ЧКТ без PDF. Выбери группу один раз: покажем, что идёт сейчас, сколько осталось, что дальше и вся неделя. Можно добавить бота в чат группы, тогда расписание будет приходить туда. Данные с официального сайта техникума.",
   });
+  out.me = await tg(env, "getMe", {});
+  if (out.me && out.me.ok && out.me.result && out.me.result.username) {
+    await setMeta(env, "bot_username", out.me.result.username);
+  }
   out.commands = await tg(env, "deleteMyCommands", {});
   out.menu = await tg(env, "setChatMenuButton", {
     menu_button: { type: "web_app", text: "Расписание", web_app: { url: APP_URL } },
@@ -1907,7 +2397,7 @@ async function setup(env, origin) {
   out.webhook = await tg(env, "setWebhook", {
     url: origin + "/",
     secret_token: env.WEBHOOK_SECRET,
-    allowed_updates: ["message", "callback_query"],
+    allowed_updates: ["message", "callback_query", "my_chat_member"],
   });
   out.webhookInfo = await tg(env, "getWebhookInfo", {});
   try {
@@ -2046,10 +2536,15 @@ export default {
       return new Response("ok");
     }
 
-    if (update.message && update.message.chat) {
-      await onMessage(env, update.message);
+    if (update.my_chat_member) {
+      await onMembership(env, update.my_chat_member);
+    } else if (update.message && update.message.chat) {
+      if (update.message.chat.type === "private") await onMessage(env, update.message);
+      else await onGroupMessage(env, update.message);
     } else if (update.callback_query) {
-      await onCallback(env, update.callback_query);
+      const chat = update.callback_query.message && update.callback_query.message.chat;
+      if (chat && chat.type !== "private") await onGroupCallback(env, update.callback_query);
+      else await onCallback(env, update.callback_query);
     }
     return new Response("ok");
   },

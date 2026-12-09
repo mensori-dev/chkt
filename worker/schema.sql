@@ -75,6 +75,20 @@ CREATE TABLE IF NOT EXISTS feedback (
   answer TEXT
 );
 
+-- Групповые чаты: бот живёт в чате класса, у чата своя учебная группа
+-- и свои уведомления. В users такие чаты не пишем, чтобы не считать их людьми.
+CREATE TABLE IF NOT EXISTS group_chats (
+  chat_id INTEGER PRIMARY KEY,
+  title TEXT,
+  grp TEXT,
+  digest INTEGER NOT NULL DEFAULT 1,
+  digest_at INTEGER NOT NULL DEFAULT 450,
+  notify INTEGER NOT NULL DEFAULT 1,
+  active INTEGER NOT NULL DEFAULT 1,
+  created TEXT,
+  last_seen TEXT
+);
+
 -- Журнал проверок сайта колледжа. Пишет функция автосборки после каждого
 -- запуска, чтобы в админке было видно, как часто источник реально отвечает.
 CREATE TABLE IF NOT EXISTS source_checks (
@@ -95,3 +109,5 @@ CREATE INDEX IF NOT EXISTS idx_app_users_last_seen ON app_users(last_seen);
 CREATE INDEX IF NOT EXISTS idx_app_visits_day ON app_visits(day);
 CREATE INDEX IF NOT EXISTS idx_feedback_seen ON feedback(seen);
 CREATE INDEX IF NOT EXISTS idx_source_checks_at ON source_checks(at);
+CREATE INDEX IF NOT EXISTS idx_group_chats_grp ON group_chats(grp);
+CREATE INDEX IF NOT EXISTS idx_group_chats_active ON group_chats(active);
