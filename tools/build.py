@@ -65,27 +65,41 @@ def check_day(day):
     return None
 
 
-def collect(download=True, data_dir=None):
-    """Скачать и разобрать PDF. Возвращает дни, прошедшие проверку."""
+def collect(download=True, data_dir=None, stats=None):
+    """Скачать и разобрать PDF. Возвращает дни, прошедшие проверку.
+
+    stats — необязательный словарь: заполняется по каждому дню сведениями о
+    скачивании (ok, ms, error), чтобы вызывающий мог рассказать, что именно
+    сломалось на стороне сайта колледжа.
+    """
     data_dir = data_dir or DATA
     os.makedirs(data_dir, exist_ok=True)
     days = []
     for stem in FILES:
         path = os.path.join(data_dir, stem + ".pdf")
+        info = {"ok": False}
+        if stats is not None:
+            stats[stem] = info
         lm = None
         if download:
+            started = time.time()
             try:
                 lm = fetch(stem, path)
+                info["ms"] = int((time.time() - started) * 1000)
             except Exception as e:
+                info["ms"] = int((time.time() - started) * 1000)
+                info["error"] = str(e) or e.__class__.__name__
                 print("%s: не скачался (%s)" % (stem, e))
                 if not os.path.isfile(path):
                     continue
         if not os.path.isfile(path):
+            info["error"] = info.get("error") or "файла нет"
             print("%s: файла нет, пропускаю" % stem)
             continue
 
         day, err = parse_file(path)
         if err:
+            info["error"] = err
             print("%s: %s, пропускаю" % (stem, err))
             continue
         if lm:
@@ -95,8 +109,13 @@ def collect(download=True, data_dir=None):
                 pass
         bad = check_day(day)
         if bad:
+            info["error"] = bad
             print("%s: %s, НЕ публикую" % (stem, bad))
             continue
+        info["ok"] = True
+        info["date"] = day["date"]
+        info["groups"] = len(day["groups"])
+        info["lessons"] = count_lessons(day)
         print("%s: %s, групп %d, пар %d" % (stem, day["date"], len(day["groups"]), count_lessons(day)))
         days.append(day)
 

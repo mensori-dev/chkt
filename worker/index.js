@@ -5,6 +5,8 @@ const API = "https://api.telegram.org/bot";
 // Запасной адрес воркера: нужен, чтобы крон мог сам переставить вебхук,
 // если деплой не смог до него достучаться.
 const SELF_FALLBACK = "https://chkt-bot.clownhaise.workers.dev";
+// Функция автосборки в Яндекс Облаке: её дёргает кнопка в админке.
+const REFRESH_URL = "https://functions.yandexcloud.net/d4euut5tee4ntq4qkbgv";
 const FEEDBACK_ASK =
   "Напиши одним сообщением: чего не хватает, что неудобно или что сломалось. " +
   "Я прочитаю сам. Отмена — /menu.";
@@ -1471,6 +1473,42 @@ async function publishSchedule(env, payload, opts) {
   return { ok: true, changed: true, announced, commit: put.data && put.data.commit && put.data.commit.sha };
 }
 
+/* ---------- проверки источника ---------- */
+
+// Функция Яндекса после каждого запуска рассказывает, что ответил сайт
+// колледжа. Первый отчёт задаёт ключ: так воркер узнаёт ключ без отдельного
+// секрета в Cloudflare.
+async function recordSourceCheck(env, req) {
+  let body = null;
+  try { body = await req.json(); } catch (e) { return { ok: false, error: "не json" }; }
+  const key = String((body && body.key) || "");
+  if (!key) return { ok: false, error: "нет ключа" };
+
+  let stored = await meta(env, "refresh_key");
+  if (!stored) {
+    await setMeta(env, "refresh_key", key);
+    stored = key;
+  }
+  if (key !== stored) return { ok: false, error: "чужой ключ" };
+
+  const clamp = (v, max) => Math.max(0, Math.min(max, Math.round(Number(v) || 0)));
+  const at = new Date().toISOString();
+  const changed = body.changed ? 1 : 0;
+  const days = clamp(body.days, 60);
+  await env.DB.prepare(
+    "INSERT INTO source_checks (at, ok, ms, days, changed, exams, note) VALUES (?, ?, ?, ?, ?, ?, ?)"
+  ).bind(at, body.ok ? 1 : 0, clamp(body.ms, 600000), days, changed, clamp(body.exams, 1000),
+    String(body.note || "").slice(0, 300)).run();
+  if (changed) await setMeta(env, "source_last_change", at + " · дней " + days);
+
+  // старые строки не нужны; чистим не на каждом отчёте, чтобы не тратить запросы
+  if (Math.random() < 0.05) {
+    const cut = new Date(Date.now() - 14 * 86400000).toISOString();
+    await env.DB.prepare("DELETE FROM source_checks WHERE at < ?").bind(cut).run();
+  }
+  return { ok: true };
+}
+
 /* ---------- админка ---------- */
 
 function esc(s) {
@@ -1498,6 +1536,8 @@ tr:first-child td,tr:first-child th{border-top:0}
 .num{text-align:right;position:relative}
 .bar{position:absolute;left:0;bottom:2px;height:2px;background:#1f6b4f;border-radius:2px;opacity:.5}
 .rel,.btn{display:inline-block;margin:4px 4px 4px 0;padding:9px 14px;border:0;border-radius:10px;background:#1f6b4f;color:#fff;text-decoration:none;font-size:14px;cursor:pointer}
+.btn[disabled]{opacity:.55;cursor:default}
+#srcOut{min-height:18px}
 .btn--ghost{background:#eeeae2;color:#14181c}
 textarea{width:100%;box-sizing:border-box;min-height:96px;padding:10px 12px;border:1px solid #e3e0d8;border-radius:10px;font:inherit;font-size:14px;resize:vertical;background:#fbfaf7}
 .radios{margin:8px 0}
@@ -1525,6 +1565,7 @@ const FLASH = {
   fb_reply_no: "Ответ не ушёл: человек заблокировал бота или писал без Телеграма.",
   admin_chat: "chat_id сохранён.",
   admin_chat_bad: "chat_id должен быть числом.",
+  src_reset: "Ключ проверки сброшен. Следующий отчёт функции задаст новый.",
 };
 
 async function adminPage(env, url) {
@@ -1555,6 +1596,17 @@ async function adminPage(env, url) {
   const fbUnread = await one("SELECT COUNT(*) AS n FROM feedback WHERE seen = 0");
   const fbList = await many("SELECT * FROM feedback ORDER BY seen ASC, id DESC LIMIT 30");
 
+  const iso24 = new Date(Date.now() - 86400000).toISOString();
+  const iso7 = new Date(Date.now() - 7 * 86400000).toISOString();
+  const src24 = await env.DB.prepare(
+    "SELECT COUNT(*) AS n, COALESCE(SUM(ok), 0) AS o FROM source_checks WHERE at >= ?").bind(iso24).first();
+  const src7 = await env.DB.prepare(
+    "SELECT COUNT(*) AS n, COALESCE(SUM(ok), 0) AS o FROM source_checks WHERE at >= ?").bind(iso7).first();
+  const srcLast = await env.DB.prepare("SELECT * FROM source_checks ORDER BY id DESC LIMIT 1").first();
+  const srcBad = await env.DB.prepare("SELECT * FROM source_checks WHERE ok = 0 ORDER BY id DESC LIMIT 1").first();
+  const srcKey = await meta(env, "refresh_key");
+  const srcChange = await meta(env, "source_last_change");
+
   const lastCron = await meta(env, "last_cron");
   const lastBuild = await meta(env, "last_build");
   const lastAnnounce = await meta(env, "last_announce");
@@ -1577,9 +1629,20 @@ async function adminPage(env, url) {
   const key = esc(url.searchParams.get("key") || "");
 
   let scheduleStamp = "нет данных";
+  let schedDays = 0;
+  let schedLessons = 0;
+  let schedRange = "";
   try {
     const s = await getSchedule();
     if (s && s.generatedAt) scheduleStamp = new Date(s.generatedAt).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" });
+    const list = (s && s.days) || [];
+    schedDays = list.length;
+    for (const d of list) {
+      for (const g of Object.keys(d.groups || {})) schedLessons += (d.groups[g] || []).length;
+    }
+    if (list.length) {
+      schedRange = fmtDay(list[0].date) + (list.length > 1 ? " – " + fmtDay(list[list.length - 1].date) : "");
+    }
   } catch (e) {}
 
   const rows = (list) => {
@@ -1623,6 +1686,69 @@ async function adminPage(env, url) {
       "</form>" +
       '<p class="muted">Сообщение уйдёт партиями по 25 человек в минуту. Перед отправкой покажу, скольким людям и как это выглядит.</p>';
 
+  const pct = (ok, all) => (Number(all) ? Math.round((Number(ok) / Number(all)) * 100) + "%" : "—");
+  const whenRu = (iso) => {
+    const d = new Date(String(iso || ""));
+    if (isNaN(d.getTime())) return String(iso || "");
+    return d.toLocaleString("ru-RU", {
+      timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
+    });
+  };
+
+  const srcLine = srcLast
+    ? "последняя проверка: " + whenRu(srcLast.at) + " · " + (Number(srcLast.ok)
+      ? "сайт ответил за " + (Number(srcLast.ms) / 1000).toFixed(1).replace(".", ",") + " с · дней: " +
+        Number(srcLast.days) + (Number(srcLast.changed) ? " · было новое расписание" : " · изменений не было")
+      : "сайт не ответил" + (srcLast.note ? ": " + srcLast.note : ""))
+    : "проверок ещё не было";
+
+  const srcStats = "за сутки: " + Number((src24 && src24.o) || 0) + " из " + Number((src24 && src24.n) || 0) +
+    " (" + pct(src24 && src24.o, src24 && src24.n) + ") · за неделю: " + Number((src7 && src7.o) || 0) +
+    " из " + Number((src7 && src7.n) || 0) + " (" + pct(src7 && src7.o, src7 && src7.n) + ")";
+
+  const srcBadLine = srcBad && String(srcBad.at) >= iso7
+    ? "последний сбой: " + whenRu(srcBad.at) + (srcBad.note ? " · " + srcBad.note : "")
+    : "";
+
+  let srcChangeLine = "";
+  if (srcChange) {
+    const parts = String(srcChange).split(" · ");
+    srcChangeLine = "последнее новое расписание: " + whenRu(parts[0]) +
+      (parts.length > 1 ? " · " + parts.slice(1).join(" · ") : "");
+  }
+
+  const refreshJs = srcKey ? (
+    "<script>(function(){" +
+    "var url=" + JSON.stringify(REFRESH_URL + "?key=" + encodeURIComponent(srcKey)) + ";" +
+    "var b=document.getElementById('srcGo'),o=document.getElementById('srcOut');" +
+    "if(!b||!o)return;" +
+    "b.addEventListener('click',function(){" +
+    "if(b.dataset.busy)return;" +
+    "b.dataset.busy='1';b.disabled=true;" +
+    "var t0=Date.now();" +
+    "o.textContent='спрашиваю сайт колледжа, это до минуты...';" +
+    "var tick=setInterval(function(){o.textContent='спрашиваю сайт колледжа, прошло '+Math.round((Date.now()-t0)/1000)+' с...';},1000);" +
+    "var ctl=new AbortController();" +
+    "var stop=setTimeout(function(){ctl.abort();},150000);" +
+    "function done(){clearInterval(tick);clearTimeout(stop);delete b.dataset.busy;b.disabled=false;}" +
+    "fetch(url+'&t='+Date.now(),{signal:ctl.signal,cache:'no-store'})" +
+    ".then(function(r){return r.json();})" +
+    ".then(function(j){" +
+    "var sec=String(Math.round((j.ms||0)/100)/10).replace('.',',');" +
+    "if(j.ok){" +
+    "var t='сайт ответил за '+sec+' с · дней: '+(j.days||0);" +
+    "if(j.exams&&j.exams.entries)t+=' · экзаменов: '+j.exams.entries;" +
+    "t+=' · '+((j.github&&j.github.changed)?'новое расписание опубликовано':'изменений нет');" +
+    "o.textContent=t;" +
+    "if(j.github&&j.github.changed)setTimeout(function(){location.reload();},25000);" +
+    "}else{o.textContent='не получилось: '+(j.error||'без объяснения');}" +
+    "})" +
+    ".catch(function(e){o.textContent='не получилось: '+(e&&e.name==='AbortError'?'сайт не ответил за 150 секунд':(e&&e.message)||e);})" +
+    ".then(done,done);" +
+    "});" +
+    "})();</script>"
+  ) : "";
+
   return `<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex">
@@ -1637,6 +1763,17 @@ ${flash}
 <div class="card"><b>${activeWeek}</b><span>заходили за 7 дней<br>живые в боте</span></div>
 <div class="card"><b>${appToday}</b><span>сегодня в приложении<br>открывали мини-апп</span></div>
 </div>
+<section><h2>Расписание</h2>
+<p class="muted">в файле: ${schedDays} ${plural(schedDays, "день", "дня", "дней")}${schedRange ? " (" + esc(schedRange) + ")" : ""} · ${schedLessons} ${plural(schedLessons, "пара", "пары", "пар")} · собрано ${esc(scheduleStamp)}</p>
+<p class="muted">${esc(srcLine)}</p>
+<p class="muted">${esc(srcStats)}</p>
+${srcChangeLine ? '<p class="muted">' + esc(srcChangeLine) + "</p>" : ""}
+${srcBadLine ? '<p class="muted">' + esc(srcBadLine) + "</p>" : ""}
+<button class="btn" id="srcGo"${srcKey ? "" : " disabled"}>Проверить и обновить</button>
+<a class="btn btn--ghost" href="https://21chkt.ru/raspisanie" target="_blank" rel="noopener">Сайт колледжа</a>
+<p class="muted" id="srcOut">${srcKey ? "кнопка спросит сайт колледжа и, если расписание изменилось, опубликует его." : "кнопка включится, когда функция автосборки пришлёт первый отчёт."}</p>
+${refreshJs}
+</section>
 <details><summary>Остальные цифры</summary>
 <p class="muted">активны сегодня: ${activeToday} · всего в приложении: ${appPeople} · браузерных устройств: ${appWeb} · заходили за 7 дней: ${appWeek} · из приложения уже в боте: ${appInBot}</p>
 <p class="muted">напоминания: ${remindOn} · сводка утром: ${digestOn} · после пары: ${afterOn} · новое расписание: ${notifyOn} · в приложении без группы: ${appNoGroup}</p>
@@ -1658,10 +1795,10 @@ ${fbBlock}
 </section>
 <section><h2>Техника</h2>
 <p class="muted">вебхук: ${esc(lastWebhook || "ещё не проверял")}${lastWebhookFix ? " · чинил: " + esc(lastWebhookFix) : ""}</p>
-<p class="muted">рассылка о новом расписании: ${esc(lastAnnounce || "ещё не было")}</p>
-<p class="muted">релиз: ${esc(lastRelease || "ещё не рассылали")}${curVersion ? " · версия " + esc(curVersion) : ""}</p>
+<p class="muted">рассылка о новом расписании: ${esc(lastAnnounce || "ещё не было")}</p><p class="muted">релиз: ${esc(lastRelease || "ещё не рассылали")}${curVersion ? " · версия " + esc(curVersion) : ""}</p>
 ${rq ? '<p class="muted">релиз ' + esc(rq.v || "") + " идёт: отправлено " + Number(rq.sent || 0) + " из " + Number(rq.total || 0) + ", ещё не всё</p>" : ""}
 ${curVersion && !releaseSent && !rq ? '<a class="rel" href="/release?key=' + encodeURIComponent(env.ADMIN_KEY) + "&v=" + encodeURIComponent(curVersion) + '">разослать «что нового»</a>' : ""}
+${srcKey ? '<form method="post" action="/admin?key=' + key + '" style="margin-top:8px"><button class="btn btn--ghost" name="action" value="src_reset">Сбросить ключ проверки</button></form>' : ""}
 </section>
 </div></body></html>`;
 }
@@ -1721,6 +1858,10 @@ async function adminAction(env, req, url) {
     if (!id) return back("admin_chat_bad");
     await setMeta(env, "admin_chat", id);
     return back("admin_chat");
+  }
+  if (action === "src_reset") {
+    await setMeta(env, "refresh_key", "");
+    return back("src_reset");
   }
   if (action === "fb_seen") {
     const id = Number(form.get("id") || 0);
@@ -1852,6 +1993,18 @@ export default {
       } catch (e) {}
       return new Response(code, {
         headers: { "content-type": "text/plain; charset=utf-8", "access-control-allow-origin": "*" },
+      });
+    }
+
+    if (url.pathname === "/source-status") {
+      if (req.method !== "POST") return new Response("post only", { status: 405 });
+      let out = { ok: false, error: "error" };
+      try {
+        out = await recordSourceCheck(env, req);
+      } catch (e) {}
+      return new Response(JSON.stringify(out), {
+        status: out.ok ? 200 : 403,
+        headers: { "content-type": "application/json; charset=utf-8" },
       });
     }
 

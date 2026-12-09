@@ -7,14 +7,23 @@
 в GitHub, если данные реально изменились. Воркер бота сам замечает изменения
 на сайте и рассылает уведомления.
 
+Функцию можно дёрнуть руками по HTTPS:
+  https://functions.yandexcloud.net/<id>?key=<REFRESH_KEY>
+и она вернёт, что ответил сайт колледжа и были ли изменения. Тем же вызовом
+пользуется админка бота.
+
 Переменные окружения:
   GITHUB_TOKEN  — токен с правом записи в репозиторий (обязательно)
   GH_REPO       — репозиторий, по умолчанию mensori-dev/chkt
+  REFRESH_KEY   — ключ для ручного запуска и для отчёта воркеру
+  WORKER_URL    — адрес воркера для отчёта о проверке
 """
 import base64
+import datetime
 import json
 import os
 import sys
+import time
 import traceback
 import urllib.error
 import urllib.request
@@ -33,6 +42,8 @@ FILE = "schedule.json"
 EXAMS_FILE = "exams.json"
 EXAMS_URL = "https://21chkt.ru/sites/default/files/files/studentu/raspisanie_ekzamenov_1_polugodie.pdf"
 DATA = "/tmp/chkt"
+REFRESH_KEY = os.environ.get("REFRESH_KEY", "")
+WORKER_URL = (os.environ.get("WORKER_URL") or "").rstrip("/")
 
 
 def gh(method, path, body=None):
@@ -94,41 +105,112 @@ def download(url, path):
         f.write(data)
 
 
-def handler(event, context):
+def reply(code, payload, http):
+    """Для таймера возвращаем словарь, для HTTPS — ответ с CORS."""
+    if not http:
+        return payload
+    return {
+        "statusCode": code,
+        "headers": {
+            "content-type": "application/json; charset=utf-8",
+            "access-control-allow-origin": "*",
+            "cache-control": "no-store",
+        },
+        "body": json.dumps(payload, ensure_ascii=False),
+    }
+
+
+def report(result):
+    """Рассказать воркеру, как прошла проверка. Не должно ломать сборку."""
+    if not WORKER_URL or not REFRESH_KEY:
+        return
+    exams = result.get("exams") or {}
+    body = {
+        "key": REFRESH_KEY,
+        "ok": bool(result.get("ok")),
+        "days": int(result.get("days") or 0),
+        "changed": bool((result.get("github") or {}).get("changed")),
+        "exams": int(exams.get("entries") or 0),
+        "ms": int(result.get("ms") or 0),
+        "note": str(result.get("error") or "")[:300],
+    }
     try:
-        days = build.collect(True, DATA)
-        if len(days) < 2:
-            msg = "годных дней меньше двух, ничего не публикую"
-            print(msg)
-            return {"ok": False, "error": msg}
+        req = urllib.request.Request(
+            WORKER_URL + "/source-status",
+            data=json.dumps(body).encode("utf-8"),
+            method="POST",
+            headers={"content-type": "application/json", "user-agent": "chkt-yandex/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=15) as r:
+            r.read()
+    except Exception as e:
+        print("report error:", e)
 
-        payload = build.build_payload(days)
+
+def run():
+    stats = {}
+    try:
+        days = build.collect(True, DATA, stats)
+    except Exception as e:
+        traceback.print_exc()
+        return {"ok": False, "error": "источник: " + str(e), "files": stats}
+
+    if len(days) < 2:
+        bad = []
+        for stem, info in stats.items():
+            if not info.get("ok"):
+                bad.append(stem + ": " + (info.get("error") or "нет данных"))
+        return {
+            "ok": False,
+            "error": "источник не дал расписание — " + ("; ".join(bad) or "нет дней"),
+            "files": stats,
+        }
+
+    payload = build.build_payload(days)
+    try:
         result = commit(payload)
-        print("github:", json.dumps(result))
+    except Exception as e:
+        traceback.print_exc()
+        return {"ok": False, "error": "github: " + str(e), "days": len(days), "files": stats}
+    print("github:", json.dumps(result))
 
-        exam_result = None
-        try:
-            os.makedirs(DATA, exist_ok=True)
-            pdf_path = os.path.join(DATA, "ekzameny.pdf")
-            download(EXAMS_URL, pdf_path)
-            doc = exams_mod.build(pdf_path)
-            count, groups = exams_mod.check(doc)
-            exam_result = {
-                "entries": count,
-                "groups": groups,
-                "github": commit_file(EXAMS_FILE, doc, "entries", "Экзамены обновлены автоматически"),
-            }
-            print("exams:", json.dumps(exam_result, ensure_ascii=False))
-        except Exception as e:
-            # Экзамены не должны валить сборку расписания.
-            print("exams error:", traceback.format_exc())
-            exam_result = {"ok": False, "error": str(e)}
+    exam_result = None
+    try:
+        os.makedirs(DATA, exist_ok=True)
+        pdf_path = os.path.join(DATA, "ekzameny.pdf")
+        started = time.time()
+        download(EXAMS_URL, pdf_path)
+        doc = exams_mod.build(pdf_path)
+        count, groups = exams_mod.check(doc)
+        exam_result = {
+            "entries": count,
+            "groups": groups,
+            "ms": int((time.time() - started) * 1000),
+            "github": commit_file(EXAMS_FILE, doc, "entries", "Экзамены обновлены автоматически"),
+        }
+        print("exams:", json.dumps(exam_result, ensure_ascii=False))
+    except Exception as e:
+        # Экзамены не должны валить сборку расписания.
+        print("exams error:", traceback.format_exc())
+        exam_result = {"ok": False, "error": str(e)}
 
-        return {"ok": True, "days": len(days), "github": result, "exams": exam_result}
-    except urllib.error.HTTPError as e:
-        detail = e.read().decode("utf-8", "replace")[:300]
-        print("http error:", e.code, detail)
-        return {"ok": False, "error": "http %d: %s" % (e.code, detail)}
+    return {"ok": True, "days": len(days), "github": result, "exams": exam_result, "files": stats}
+
+
+def handler(event, context):
+    http = bool(event) and ("httpMethod" in event or "requestContext" in event)
+    if http and REFRESH_KEY:
+        query = (event.get("queryStringParameters") or {})
+        if str(query.get("key") or "") != REFRESH_KEY:
+            return reply(403, {"ok": False, "error": "forbidden"}, http)
+
+    started = time.time()
+    try:
+        result = run()
     except Exception as e:
         print(traceback.format_exc())
-        return {"ok": False, "error": str(e)}
+        result = {"ok": False, "error": str(e)}
+    result["ms"] = int((time.time() - started) * 1000)
+    result["at"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    report(result)
+    return reply(200 if result.get("ok") else 502, result, http)
