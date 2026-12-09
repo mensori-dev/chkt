@@ -61,7 +61,7 @@ def gh(method, path, body=None):
             "x-github-api-version": "2022-11-28",
         },
     )
-    with urllib.request.urlopen(req, timeout=60) as r:
+    with urllib.request.urlopen(req, timeout=30) as r:
         text = r.read().decode("utf-8") or "{}"
         return r.status, json.loads(text)
 
@@ -98,9 +98,9 @@ def commit(payload):
     return commit_file(FILE, payload, "days", "Расписание обновлено автоматически")
 
 
-def download(url, path):
+def download(url, path, timeout=25):
     req = urllib.request.Request(url, headers={"user-agent": "chkt-yandex/1.0"})
-    with urllib.request.urlopen(req, timeout=60) as r:
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         data = r.read()
     with open(path, "wb") as f:
         f.write(data)

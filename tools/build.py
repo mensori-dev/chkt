@@ -28,7 +28,7 @@ MIN_GROUPS = 15
 MIN_LESSONS = 80
 
 
-def fetch(stem, path, timeout=20, attempts=2):
+def fetch(stem, path, timeout=15, attempts=2):
     """Скачать PDF. Таймаут короткий: если сайт недоступен, лучше честно
     сказать об этом за полминуты, чем висеть до лимита функции."""
     url = BASE + stem + ".pdf"
@@ -70,7 +70,7 @@ def check_day(day):
     return None
 
 
-def collect(download=True, data_dir=None, stats=None, budget=70):
+def collect(download=True, data_dir=None, stats=None, budget=50):
     """Скачать и разобрать PDF. Возвращает дни, прошедшие проверку.
 
     stats — необязательный словарь: заполняется по каждому дню сведениями о
