@@ -176,6 +176,17 @@ def run():
             "files": stats,
         }
 
+    # Если сайт отдал только часть PDF, лучше ничего не публиковать: иначе
+    # в расписании пропадут дни, которые просто не успели скачаться.
+    net_bad = [stem for stem, info in stats.items() if info.get("network")]
+    if net_bad:
+        return {
+            "ok": False,
+            "error": "сайт ответил не полностью (" + ", ".join(net_bad) + "), ничего не публикую",
+            "days": len(days),
+            "files": stats,
+        }
+
     payload = build.build_payload(days)
     try:
         result = commit(payload)

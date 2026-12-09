@@ -93,6 +93,7 @@ def collect(download=True, data_dir=None, stats=None, budget=50):
         if download:
             if time.time() - started_all > budget:
                 info["error"] = "не успел: сайт слишком долго не отвечает"
+                info["network"] = True
                 print("%s: не успел, прекращаю скачивание" % stem)
                 break
             started = time.time()
@@ -109,6 +110,7 @@ def collect(download=True, data_dir=None, stats=None, budget=50):
             except Exception as e:
                 info["ms"] = int((time.time() - started) * 1000)
                 info["error"] = str(e) or e.__class__.__name__
+                info["network"] = True
                 print("%s: не скачался (%s), прекращаю" % (stem, e))
                 # Сайт не отвечает: остальные файлы всё равно не скачаются.
                 break
