@@ -1360,7 +1360,7 @@ async function runAnnounce(env) {
   const gdue = (await env.DB.prepare(
     "SELECT chat_id, grp FROM group_chats WHERE active = 1 AND notify = 1 AND grp IN (" + marks + ") " +
     "AND NOT EXISTS (SELECT 1 FROM announce_sent a WHERE a.chat_id = group_chats.chat_id AND a.announce_id = ?) " +
-    "ORDER BY chat_id LIMIT 10"
+    "ORDER BY chat_id LIMIT 5"
   ).bind(...q.groups, q.id).all()).results;
 
   let gsent = 0;
@@ -1620,7 +1620,7 @@ async function runGroupDigest(env, day, lp, limit, examData) {
     "SELECT chat_id, grp FROM group_chats WHERE active = 1 AND digest = 1 AND grp IS NOT NULL " +
     "AND COALESCE(digest_at, ?) > ? AND COALESCE(digest_at, ?) <= ? " +
     "AND NOT EXISTS (SELECT 1 FROM digest_sent d WHERE d.chat_id = group_chats.chat_id AND d.day = ?) " +
-    "ORDER BY chat_id LIMIT 20"
+    "ORDER BY chat_id LIMIT 10"
   ).bind(GROUP_DEFAULT_AT, lp.minutes - 10, GROUP_DEFAULT_AT, lp.minutes, lp.date).all()).results;
   if (!due.length) return 0;
 
