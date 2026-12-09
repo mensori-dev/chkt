@@ -217,6 +217,15 @@ function isDarkSystem() {
   return window.matchMedia("(prefers-color-scheme: dark)").matches;
 }
 
+function isWeakDevice() {
+  if (settings.motion === "reduced") return true;
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return true;
+  if (navigator.connection && navigator.connection.saveData) return true;
+  const cores = navigator.hardwareConcurrency || 8;
+  const mem = navigator.deviceMemory || 8;
+  return cores <= 4 || mem <= 3;
+}
+
 function resolvedTheme() {
   if (settings.theme !== "auto") return settings.theme;
   return isDarkSystem() ? "violet" : "paper";
@@ -229,6 +238,7 @@ function applyTheme() {
   root.dataset.glass = settings.glass;
   root.dataset.motion = settings.motion;
   root.dataset.size = settings.size;
+  root.dataset.perf = isWeakDevice() ? "low" : "high";
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute("content", THEME_BG[th] || "#f6f3ee");
   const t = getTg();
@@ -1228,9 +1238,9 @@ function renderMore() {
   $("optSnow").checked = snowOn();
   $("groupCurrent").textContent = state.group || "—";
 
-  $("glassHint").textContent = lowEnd()
-    ? "Телефон слабоват для размытия: если начнёт тормозить, верни «Выкл»."
-    : "Размывает шапку, карточки и меню. Список пар остаётся чётким.";
+  $("glassHint").textContent = isWeakDevice()
+    ? "На этом телефоне размытие выключено ради плавности. Фон и стеклянные панели остаются."
+    : "Шапка и меню размываются, карточки и список остаются чёткими.";
 
   if (state.data && state.data.generatedAt) {
     const g = new Date(state.data.generatedAt);
