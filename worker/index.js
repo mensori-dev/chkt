@@ -976,11 +976,14 @@ async function queueRelease(env, version) {
   const e = cl.entries.find((x) => x.v === v);
   if (!e) return { ok: false, error: "нет версии " + v };
   if (await meta(env, "release_sent:" + v)) return { ok: true, skipped: true, version: v };
+  if (await meta(env, "release_queue")) return { ok: false, error: "рассылка уже идёт" };
 
   const lp = localNow();
   const text = "Что нового · " + v + "\n\n" + (e.items || []).map((i) => "• " + i).join("\n");
+  const totalRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE notify = 1").first();
   await setMeta(env, "release_queue", JSON.stringify({
     id: "release:" + v, v, at: lp.date + " " + lp.hhmm, text, sent: 0,
+    total: totalRow ? Number(totalRow.n || 0) : 0,
   }));
   return { ok: true, queued: true, version: v };
 }
@@ -1447,6 +1450,9 @@ const FLASH = {
   bcast_test: "Тест ушёл тебе в чат.",
   bcast_test_no: "Тест не ушёл. Проверь свой chat_id и что бот не заблокирован.",
   bcast_fail: "Не поставил рассылку: пустой текст, слишком длинно или уже идёт другая.",
+  release_queued: "Очередь «что нового» поставлена. Разойдётся партиями за несколько минут.",
+  release_skip: "Эта версия уже разослана, повторно не отправляю.",
+  release_fail: "Не поставил рассылку: версия не в changelog или другая рассылка ещё идёт.",
   fb_seen: "Отметил прочитанным.",
   fb_reply: "Ответ ушёл.",
   fb_reply_no: "Ответ не ушёл: человек заблокировал бота или писал без Телеграма.",
@@ -1496,6 +1502,8 @@ async function adminPage(env, url) {
 
   let bq = null;
   try { bq = JSON.parse((await meta(env, "broadcast_queue")) || "null"); } catch (e) {}
+  let rq = null;
+  try { rq = JSON.parse((await meta(env, "release_queue")) || "null"); } catch (e) {}
 
   const flashCode = url.searchParams.get("m") || "";
   const flash = FLASH[flashCode] ? '<div class="flash">' + esc(FLASH[flashCode]) + "</div>" : "";
@@ -1585,7 +1593,8 @@ ${fbBlock}
 <p class="muted">вебхук: ${esc(lastWebhook || "ещё не проверял")}${lastWebhookFix ? " · чинил: " + esc(lastWebhookFix) : ""}</p>
 <p class="muted">рассылка о новом расписании: ${esc(lastAnnounce || "ещё не было")}</p>
 <p class="muted">релиз: ${esc(lastRelease || "ещё не рассылали")}${curVersion ? " · версия " + esc(curVersion) : ""}</p>
-${curVersion && !releaseSent ? '<a class="rel" href="/release?key=' + encodeURIComponent(env.ADMIN_KEY) + "&v=" + encodeURIComponent(curVersion) + '">разослать «что нового»</a>' : ""}
+${rq ? '<p class="muted">релиз ' + esc(rq.v || "") + " идёт: отправлено " + Number(rq.sent || 0) + " из " + Number(rq.total || 0) + ", ещё не всё</p>" : ""}
+${curVersion && !releaseSent && !rq ? '<a class="rel" href="/release?key=' + encodeURIComponent(env.ADMIN_KEY) + "&v=" + encodeURIComponent(curVersion) + '">разослать «что нового»</a>' : ""}
 </section>
 </div></body></html>`;
 }
@@ -1740,9 +1749,9 @@ export default {
         return new Response("forbidden", { status: 403 });
       }
       const out = await queueRelease(env, url.searchParams.get("v") || "");
-      return new Response(JSON.stringify(out), {
-        headers: { "content-type": "application/json" },
-      });
+      const back = "/admin?key=" + encodeURIComponent(env.ADMIN_KEY);
+      const code = out.ok ? (out.queued ? "release_queued" : "release_skip") : "release_fail";
+      return new Response(null, { status: 303, headers: { location: back + "&m=" + code } });
     }
 
     if (url.pathname === "/ping") {
