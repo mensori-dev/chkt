@@ -12,6 +12,14 @@ const TZ = 3 * 3600 * 1000;
 const MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня",
   "июля", "августа", "сентября", "октября", "ноября", "декабря"];
 
+// Настройки уведомлений. Время сводки хранится минутами от полуночи,
+// 450 = 7:30: так проще сравнивать с текущим временем в кроне.
+const DIGEST_DEFAULT = 450;
+const DIGEST_PRESETS = [390, 420, 450, 480, 510, 540]; // 6:30 … 9:00
+const REMIND_PRESETS = [10, 15, 30, 60];
+const AFTER_WINDOW = 10; // минут после конца пары, чтобы прислать «куда дальше»
+const SEND_LIMIT = 45;   // сообщений за один запуск крона (free-план: 50 подзапросов)
+
 /* ---------- телеграм ---------- */
 
 async function tg(env, method, body) {
@@ -38,6 +46,18 @@ function say(env, chatId, text, markup) {
     disable_web_page_preview: true,
     ...(markup ? { reply_markup: markup } : {}),
   });
+}
+
+// Перерисовываем то же сообщение, если оно есть (кнопки в чате остаются
+// актуальными), иначе отправляем новое.
+async function editOrSay(env, chatId, cb, text, kb) {
+  if (cb && cb.message && cb.message.message_id) {
+    const r = await tg(env, "editMessageText", {
+      chat_id: chatId, message_id: cb.message.message_id, text, reply_markup: kb,
+    });
+    if (r && r.ok) return;
+  }
+  await say(env, chatId, text, kb);
 }
 
 /* ---------- время и расписание ---------- */
@@ -68,6 +88,44 @@ function parseRange(time) {
   const m = /(\d{1,2}):(\d{2})\s*[-–]\s*(\d{1,2}):(\d{2})/.exec(time || "");
   if (!m) return null;
   return { start: +m[1] * 60 + +m[2], end: +m[3] * 60 + +m[4] };
+}
+
+// Конец последней пары перед указанной. Нужен, чтобы после пары подсказать,
+// куда идти, и не дублировать это напоминанием за N минут.
+function prevEnd(lessons, lesson) {
+  let end = null;
+  for (const x of lessons) {
+    if (!x.n || x.n >= lesson.n) continue;
+    const r = parseRange(x.time);
+    if (r && (end === null || r.end > end)) end = r.end;
+  }
+  return end;
+}
+
+function hhmm(m) {
+  const n = Number(m);
+  if (!Number.isFinite(n) || n < 0) return "7:30";
+  return Math.floor(n / 60) + ":" + String(n % 60).padStart(2, "0");
+}
+
+function digestAt(u) {
+  const n = Number(u && u.digest_at);
+  return Number.isFinite(n) && n >= 0 ? n : DIGEST_DEFAULT;
+}
+
+function remindMin(u) {
+  const n = Number(u && u.remind_min);
+  return REMIND_PRESETS.includes(n) ? n : 15;
+}
+
+// Принимает «7:45», «07.45», «7 45», «745». Возвращает минуты или null.
+function parseTimeInput(text) {
+  const m = /^(\d{1,2})[:.\s]?(\d{2})$/.exec(String(text || "").trim());
+  if (!m) return null;
+  const h = +m[1];
+  const min = +m[2];
+  if (min > 59 || h > 23) return null;
+  return h * 60 + min;
 }
 
 async function getSchedule() {
@@ -290,7 +348,7 @@ async function meta(env, key) {
 function welcomeText() {
   return "Расписание ЧКТ\n\n" +
     "Выбери группу, и покажу, что идёт сейчас, сколько осталось и что дальше. Расписание открывается кнопкой, данные с сайта техникума.\n\n" +
-    "Напоминание придёт за 15 минут до пары, а утром в 7:30 — сводка на день. Когда выложат новое расписание или поменяют пары, пришлю сообщение с изменениями. Каждое можно выключить.";
+    "Напоминание придёт заранее, время настраивается. Утром — сводка на день, время тоже можно выбрать. Когда выложат новое расписание или поменяют пары, пришлю сообщение с изменениями. Каждое можно выключить.";
 }
 
 function settingsText(u) {
@@ -298,30 +356,78 @@ function settingsText(u) {
   const n = notifCount(u);
   return "Меню\n\n" +
     "Группа: " + g + "\n" +
-    "Уведомления: " + n + " из 3" + (n === 3 ? ", все включены" : n === 0 ? ", все выключены" : "");
+    "Уведомления: " + n + " из 4" + (n === 4 ? ", все включены" : n === 0 ? ", все выключены" : "");
 }
 
 function notifCount(u) {
-  return u ? (u.remind ? 1 : 0) + (u.digest ? 1 : 0) + (u.notify ? 1 : 0) : 0;
+  if (!u) return 0;
+  return (u.remind ? 1 : 0) + (u.digest ? 1 : 0) + (u.notify ? 1 : 0) + (u.after_next ? 1 : 0);
 }
 
 function notifText(u) {
+  const on = (v) => (v ? "вкл" : "выкл");
   return "Уведомления\n\n" +
-    "Напоминание за 15 минут: " + (u && u.remind ? "вкл" : "выкл") + "\n" +
-    "Сводка утром в 7:30: " + (u && u.digest ? "вкл" : "выкл") + "\n" +
-    "Новое расписание и замены: " + (u && u.notify ? "вкл" : "выкл") + "\n\n" +
-    "Можно включать и выключать по одному.";
+    "Напоминание за " + remindMin(u) + " минут: " + on(u && u.remind) + "\n" +
+    "Сводка утром в " + hhmm(digestAt(u)) + ": " + on(u && u.digest) + "\n" +
+    "После пары — куда дальше: " + on(u && u.after_next) + "\n" +
+    "Новое расписание и замены: " + on(u && u.notify) + "\n\n" +
+    "Нажми на строку, чтобы настроить.";
 }
 
 function notifKb(u) {
-  const all = notifCount(u) === 3;
+  const all = notifCount(u) === 4;
   return {
     inline_keyboard: [
-      [{ text: "Напоминания: " + (u && u.remind ? "вкл" : "выкл"), callback_data: "remind" }],
-      [{ text: "Сводка: " + (u && u.digest ? "вкл" : "выкл"), callback_data: "digest" }],
-      [{ text: "Новое расписание: " + (u && u.notify ? "вкл" : "выкл"), callback_data: "notify" }],
+      [{ text: "Напоминание: за " + remindMin(u) + " мин · " + (u && u.remind ? "вкл" : "выкл"), callback_data: "remind_open" }],
+      [{ text: "Сводка: " + hhmm(digestAt(u)) + " · " + (u && u.digest ? "вкл" : "выкл"), callback_data: "digest_open" }],
+      [{ text: "После пары — куда дальше · " + (u && u.after_next ? "вкл" : "выкл"), callback_data: "after" }],
+      [{ text: "Новое расписание · " + (u && u.notify ? "вкл" : "выкл"), callback_data: "notify" }],
       [{ text: all ? "Выключить всё" : "Включить всё", callback_data: all ? "notif_off" : "notif_on" }],
       [{ text: "В меню", callback_data: "menu" }],
+    ],
+  };
+}
+
+function presetBtn(label, data, active) {
+  return { text: (active ? "• " : "") + label, callback_data: data };
+}
+
+function remindPage(u) {
+  return "Напоминание\n\n" +
+    (u && u.remind ? "Сейчас: за " + remindMin(u) + " минут до пары." : "Сейчас выключено.") + "\n" +
+    "Напишу, какая пара, кабинет и время.";
+}
+
+function remindKb(u) {
+  const on = u && u.remind;
+  const cur = remindMin(u);
+  return {
+    inline_keyboard: [
+      REMIND_PRESETS.slice(0, 2).map((m) => presetBtn(m + " мин", "rmin:" + m, on && cur === m)),
+      REMIND_PRESETS.slice(2).map((m) => presetBtn(m + " мин", "rmin:" + m, on && cur === m)),
+      [{ text: on ? "Выключить напоминания" : "Включить напоминания", callback_data: "rtoggle" }],
+      [{ text: "Назад", callback_data: "notif" }],
+    ],
+  };
+}
+
+function digestPage(u) {
+  return "Сводка утром\n\n" +
+    (u && u.digest ? "Сейчас: " + hhmm(digestAt(u)) + ", включена." : "Сейчас выключена.") + "\n" +
+    "Приходит раз в день, когда на сегодня есть пары. Время можно поставить любое, от 5:00 до 12:00.";
+}
+
+function digestKb(u) {
+  const on = u && u.digest;
+  const cur = digestAt(u);
+  const row = DIGEST_PRESETS.map((m) => presetBtn(hhmm(m), "dtime:" + m, on && cur === m));
+  return {
+    inline_keyboard: [
+      row.slice(0, 3),
+      row.slice(3),
+      [{ text: "Своё время", callback_data: "dtime_custom" }],
+      [{ text: on ? "Выключить сводку" : "Включить сводку", callback_data: "dtoggle" }],
+      [{ text: "Назад", callback_data: "notif" }],
     ],
   };
 }
@@ -337,7 +443,7 @@ function settingsKb(u) {
         { text: "На завтра", callback_data: "day:tomorrow" },
       ],
       [{ text: "Группа: " + g, callback_data: "gp" }],
-      [{ text: "Уведомления · " + n + " из 3", callback_data: "notif" }],
+      [{ text: "Уведомления · " + n + " из 4", callback_data: "notif" }],
       [
         { text: "Поделиться расписанием", callback_data: "share" },
         { text: "Что нового", callback_data: "news" },
@@ -414,6 +520,30 @@ async function onMessage(env, msg) {
     return;
   }
 
+  // режим «своё время сводки»: следующее обычное сообщение — это время
+  const digAt = Number(await meta(env, "setdig:" + chatId) || 0);
+  if (digAt && isCommand) await setMeta(env, "setdig:" + chatId, "");
+  if (digAt && !isCommand) {
+    if (Date.now() - digAt > 10 * 60 * 1000) {
+      await setMeta(env, "setdig:" + chatId, "");
+      await say(env, chatId, "Прошло много времени, отменил. Время сводки можно поменять в уведомлениях.",
+        settingsKb(await getUser(env, chatId)));
+      return;
+    }
+    const mins = parseTimeInput(text);
+    if (mins === null || mins < 300 || mins > 720) {
+      await say(env, chatId, "Не понял. Напиши время как 7:45, от 5:00 до 12:00.", {
+        inline_keyboard: [[{ text: "Отмена", callback_data: "dtime_cancel" }]],
+      });
+      return;
+    }
+    await setMeta(env, "setdig:" + chatId, "");
+    await env.DB.prepare("UPDATE users SET digest_at = ?, digest = 1 WHERE chat_id = ?").bind(mins, chatId).run();
+    const fresh = await getUser(env, chatId);
+    await say(env, chatId, "Готово: сводка будет приходить в " + hhmm(mins) + ".", notifKb(fresh));
+    return;
+  }
+
   if (cmd === "/start") {
     await say(env, chatId, "Кнопка «Меню» теперь внизу.", menuKb());
   }
@@ -448,7 +578,7 @@ async function onMessage(env, msg) {
   }
 
   if (cmd === "/stop") {
-    await env.DB.prepare("UPDATE users SET remind = 0, digest = 0, notify = 0 WHERE chat_id = ?").bind(chatId).run();
+    await env.DB.prepare("UPDATE users SET remind = 0, digest = 0, notify = 0, after_next = 0 WHERE chat_id = ?").bind(chatId).run();
     const u = await getUser(env, chatId);
     await say(env, chatId, notifText(u), notifKb(u));
     return;
@@ -458,6 +588,7 @@ async function onMessage(env, msg) {
     await env.DB.prepare("DELETE FROM users WHERE chat_id = ?").bind(chatId).run();
     await env.DB.prepare("DELETE FROM digest_sent WHERE chat_id = ?").bind(chatId).run();
     await env.DB.prepare("DELETE FROM reminded WHERE chat_id = ?").bind(chatId).run();
+    await env.DB.prepare("DELETE FROM after_sent WHERE chat_id = ?").bind(chatId).run();
     await env.DB.prepare("DELETE FROM announce_sent WHERE chat_id = ?").bind(chatId).run();
     await env.DB.prepare("DELETE FROM app_users WHERE uid = ?").bind("tg:" + chatId).run();
     await env.DB.prepare("DELETE FROM app_visits WHERE uid = ?").bind("tg:" + chatId).run();
@@ -592,29 +723,82 @@ async function onCallback(env, cb) {
 
   if (data === "notif_on" || data === "notif_off") {
     const on = data === "notif_on" ? 1 : 0;
-    await env.DB.prepare("UPDATE users SET remind = ?, digest = ?, notify = ? WHERE chat_id = ?")
-      .bind(on, on, on, chatId).run();
+    await env.DB.prepare("UPDATE users SET remind = ?, digest = ?, notify = ?, after_next = ? WHERE chat_id = ?")
+      .bind(on, on, on, on, chatId).run();
     const fresh = await getUser(env, chatId);
-    await say(env, chatId, notifText(fresh), notifKb(fresh));
+    await editOrSay(env, chatId, cb, notifText(fresh), notifKb(fresh));
     return;
   }
 
-  if (data === "remind" || data === "digest" || data === "notify") {
+  // «remind» и «digest» открывают настройку: старые сообщения с этими
+  // callback-ами всё ещё висят в чатах, поэтому они должны работать.
+  if (data === "remind" || data === "remind_open") {
     const u = await getUser(env, chatId);
     if (!u) return;
-    const field = data === "remind" ? "remind" : data === "digest" ? "digest" : "notify";
+    await say(env, chatId, remindPage(u), remindKb(u));
+    return;
+  }
+
+  if (data === "digest" || data === "digest_open") {
+    const u = await getUser(env, chatId);
+    if (!u) return;
+    await say(env, chatId, digestPage(u), digestKb(u));
+    return;
+  }
+
+  if (data === "rtoggle" || data === "dtoggle") {
+    const u = await getUser(env, chatId);
+    if (!u) return;
+    const field = data === "rtoggle" ? "remind" : "digest";
     await env.DB.prepare("UPDATE users SET " + field + " = ? WHERE chat_id = ?").bind(u[field] ? 0 : 1, chatId).run();
     const fresh = await getUser(env, chatId);
-    const text = notifText(fresh);
-    const kb = notifKb(fresh);
-    if (cb.message && cb.message.message_id) {
-      const r = await tg(env, "editMessageText", {
-        chat_id: chatId, message_id: cb.message.message_id, text, reply_markup: kb,
-      });
-      if (!r || !r.ok) await say(env, chatId, text, kb);
-    } else {
-      await say(env, chatId, text, kb);
-    }
+    if (data === "rtoggle") await editOrSay(env, chatId, cb, remindPage(fresh), remindKb(fresh));
+    else await editOrSay(env, chatId, cb, digestPage(fresh), digestKb(fresh));
+    return;
+  }
+
+  if (data.startsWith("rmin:")) {
+    const m = Number(data.slice(5));
+    if (!REMIND_PRESETS.includes(m)) return;
+    await env.DB.prepare("UPDATE users SET remind_min = ?, remind = 1 WHERE chat_id = ?").bind(m, chatId).run();
+    const fresh = await getUser(env, chatId);
+    await editOrSay(env, chatId, cb, remindPage(fresh), remindKb(fresh));
+    return;
+  }
+
+  if (data.startsWith("dtime:")) {
+    const m = Number(data.slice(6));
+    if (!DIGEST_PRESETS.includes(m)) return;
+    await env.DB.prepare("UPDATE users SET digest_at = ?, digest = 1 WHERE chat_id = ?").bind(m, chatId).run();
+    const fresh = await getUser(env, chatId);
+    await editOrSay(env, chatId, cb, digestPage(fresh), digestKb(fresh));
+    return;
+  }
+
+  if (data === "dtime_custom") {
+    await setMeta(env, "setdig:" + chatId, String(Date.now()));
+    await editOrSay(env, chatId, cb,
+      "Напиши время сводки одним сообщением, например 7:45. Подойдёт любое от 5:00 до 12:00.",
+      { inline_keyboard: [[{ text: "Отмена", callback_data: "dtime_cancel" }]] });
+    return;
+  }
+
+  if (data === "dtime_cancel") {
+    await setMeta(env, "setdig:" + chatId, "");
+    const fresh = await getUser(env, chatId);
+    if (!fresh) return;
+    await editOrSay(env, chatId, cb, digestPage(fresh), digestKb(fresh));
+    return;
+  }
+
+  if (data === "after" || data === "notify") {
+    const u = await getUser(env, chatId);
+    if (!u) return;
+    const field = data === "after" ? "after_next" : "notify";
+    await env.DB.prepare("UPDATE users SET " + field + " = ? WHERE chat_id = ?").bind(u[field] ? 0 : 1, chatId).run();
+    const fresh = await getUser(env, chatId);
+    await editOrSay(env, chatId, cb, notifText(fresh), notifKb(fresh));
+    return;
   }
 }
 
@@ -967,7 +1151,9 @@ async function runCron(env) {
 
   const day = (sched.days || []).find((d) => d.date === lp.date) || null;
   await watchSchedule(env, sched, lp);
-  const rows = (await env.DB.prepare("SELECT chat_id, grp, remind, digest FROM users WHERE grp IS NOT NULL").all()).results;
+  const rows = (await env.DB.prepare(
+    "SELECT chat_id, grp, remind, digest, notify, after_next, digest_at, remind_min FROM users WHERE grp IS NOT NULL"
+  ).all()).results;
   let sent = await runRelease(env);
   sent += await runBroadcast(env);
   sent += await runAnnounce(env);
@@ -978,13 +1164,19 @@ async function runCron(env) {
     const due = [];
     for (const u of rows) {
       if (!u.remind) continue;
-      for (const l of day.groups[u.grp] || []) {
+      const limit = remindMin(u);
+      const lessons = day.groups[u.grp] || [];
+      for (const l of lessons) {
         if (!l.n || l.n <= 0) continue;
         const r = parseRange(l.time);
         if (!r) continue;
         const left = r.start - lp.minutes;
-        if (left <= 0 || left > 15) continue;
+        if (left <= 0 || left > limit) continue;
         if (done.has(u.chat_id + ":" + l.n)) continue;
+        // Если человек включил подсказку после пары и перемена короткая,
+        // она и будет напоминанием: второе сообщение только мешает.
+        const prev = prevEnd(lessons, l);
+        if (u.after_next && prev !== null && r.start - prev < limit + AFTER_WINDOW) continue;
         due.push({ u, l, left });
       }
     }
@@ -992,7 +1184,7 @@ async function runCron(env) {
 
     const batch = [];
     for (const d of due) {
-      if (sent >= 40) break;
+      if (sent >= SEND_LIMIT) break;
       const room = roomOf(d.l);
       const text = "Через " + d.left + " мин: " + d.l.n + " пара, " + d.l.subject +
         (room ? ", каб. " + room : "") + ", " + d.l.time;
@@ -1007,14 +1199,57 @@ async function runCron(env) {
         env.DB.prepare("INSERT OR IGNORE INTO reminded (chat_id, day, n) VALUES (?, ?, ?)").bind(c, dayKey, n)
       ));
     }
+
+    // «куда дальше» приходит сразу после пары, если следующая есть.
+    // Отметка ставится по номеру закончившейся пары, чтобы не повторяться.
+    const afterRows = (await env.DB.prepare("SELECT chat_id, n FROM after_sent WHERE day = ?").bind(lp.date).all()).results;
+    const afterDone = new Set(afterRows.map((r) => r.chat_id + ":" + r.n));
+    const afterDue = [];
+    for (const u of rows) {
+      if (!u.after_next) continue;
+      const lessons = day.groups[u.grp] || [];
+      for (const l of lessons) {
+        if (!l.n || l.n <= 0) continue;
+        const r = parseRange(l.time);
+        if (!r) continue;
+        const gone = lp.minutes - r.end;
+        if (gone < 0 || gone >= AFTER_WINDOW) continue;
+        if (afterDone.has(u.chat_id + ":" + l.n)) continue;
+        const next = lessons.filter((x) => x.n > l.n && x.n > 0).sort((a, b) => a.n - b.n)[0];
+        if (!next) continue;
+        const nr = parseRange(next.time);
+        if (nr && nr.start <= lp.minutes) continue;
+        afterDue.push({ u, l, next });
+      }
+    }
+    afterDue.sort((a, b) => a.l.n - b.l.n);
+
+    const afterBatch = [];
+    for (const d of afterDue) {
+      if (sent >= SEND_LIMIT) break;
+      const room = roomOf(d.next);
+      const at = String(d.next.time || "").split(/[-–]/)[0].trim();
+      const text = "Дальше" + (at ? " в " + at : "") + ": " + d.next.subject + (room ? ", каб. " + room : "");
+      const res = await say(env, d.u.chat_id, text, appButton());
+      if (res && res.ok) {
+        afterBatch.push([d.u.chat_id, lp.date, d.l.n]);
+        sent++;
+      }
+    }
+    if (afterBatch.length) {
+      await env.DB.batch(afterBatch.map(([c, dayKey, n]) =>
+        env.DB.prepare("INSERT OR IGNORE INTO after_sent (chat_id, day, n) VALUES (?, ?, ?)").bind(c, dayKey, n)
+      ));
+    }
   }
 
-  // утренняя сводка, 07:30–07:59, только если на сегодня есть расписание
-  if (day && lp.minutes >= 450 && lp.minutes < 480) {
+  // утренняя сводка: у каждого своё время, окно 10 минут на доставку
+  if (day) {
     const due = (await env.DB.prepare(
       "SELECT u.chat_id, u.grp FROM users u WHERE u.digest = 1 AND u.grp IS NOT NULL " +
+      "AND COALESCE(u.digest_at, 450) > ? AND COALESCE(u.digest_at, 450) <= ? " +
       "AND NOT EXISTS (SELECT 1 FROM digest_sent d WHERE d.chat_id = u.chat_id AND d.day = ?) LIMIT 30"
-    ).bind(lp.date).all()).results;
+    ).bind(lp.minutes - 10, lp.minutes, lp.date).all()).results;
 
     const okIds = [];
     for (const u of due) {
@@ -1233,6 +1468,7 @@ async function adminPage(env, url) {
   const remindOn = await one("SELECT COUNT(*) AS n FROM users WHERE remind = 1 AND grp IS NOT NULL");
   const digestOn = await one("SELECT COUNT(*) AS n FROM users WHERE digest = 1 AND grp IS NOT NULL");
   const notifyOn = await one("SELECT COUNT(*) AS n FROM users WHERE notify = 1 AND grp IS NOT NULL");
+  const afterOn = await one("SELECT COUNT(*) AS n FROM users WHERE after_next = 1 AND grp IS NOT NULL");
   const activeToday = await one("SELECT COUNT(*) AS n FROM users WHERE last_seen = ?", lp.date);
   const activeWeek = await one("SELECT COUNT(*) AS n FROM users WHERE last_seen >= ?", weekAgo);
   const appPeople = await one("SELECT COUNT(*) AS n FROM app_users WHERE kind = 'tg'");
@@ -1328,7 +1564,7 @@ ${flash}
 </div>
 <details><summary>Остальные цифры</summary>
 <p class="muted">активны сегодня: ${activeToday} · всего в приложении: ${appPeople} · браузерных устройств: ${appWeb} · заходили за 7 дней: ${appWeek} · из приложения уже в боте: ${appInBot}</p>
-<p class="muted">напоминания: ${remindOn} · сводка утром: ${digestOn} · новое расписание: ${notifyOn} · в приложении без группы: ${appNoGroup}</p>
+<p class="muted">напоминания: ${remindOn} · сводка утром: ${digestOn} · после пары: ${afterOn} · новое расписание: ${notifyOn} · в приложении без группы: ${appNoGroup}</p>
 <p class="muted">разбивка по группам ниже.</p>
 ${rows(topApp)}
 ${topBot.length ? "<p class=\"muted\" style=\"margin-top:12px\">группы у бота</p>" + rows(topBot) : ""}

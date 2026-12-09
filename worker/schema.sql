@@ -4,6 +4,9 @@ CREATE TABLE IF NOT EXISTS users (
   remind INTEGER NOT NULL DEFAULT 1,
   digest INTEGER NOT NULL DEFAULT 1,
   notify INTEGER NOT NULL DEFAULT 1,
+  digest_at INTEGER NOT NULL DEFAULT 450,
+  remind_min INTEGER NOT NULL DEFAULT 15,
+  after_next INTEGER NOT NULL DEFAULT 0,
   created TEXT,
   last_seen TEXT
 );
@@ -26,6 +29,13 @@ CREATE TABLE IF NOT EXISTS digest_sent (
   chat_id INTEGER NOT NULL,
   day TEXT NOT NULL,
   PRIMARY KEY (chat_id, day)
+);
+
+CREATE TABLE IF NOT EXISTS after_sent (
+  chat_id INTEGER NOT NULL,
+  day TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  PRIMARY KEY (chat_id, day, n)
 );
 
 CREATE TABLE IF NOT EXISTS meta (
