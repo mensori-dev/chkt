@@ -522,15 +522,22 @@ async function pickerKb(env, prefix) {
   return { text: "Группа " + prefix + ", выбери свою:", kb: { inline_keyboard: rows } };
 }
 
-function digestText(date, lessons, day) {
+function digestText(date, lessons, day, extra) {
   if (!day) return "На сегодня расписания на сайте ещё нет. Как появится, приложение покажет.";
-  if (!lessons.length) return "Сегодня пар нет.";
+  if (!lessons.length) return "Сегодня пар нет." + (extra ? "\n\n" + extra : "");
   const d = new Date(date + "T12:00:00");
   const head = "Сегодня, " + d.getDate() + " " + MONTHS[d.getMonth()] + ": " +
     lessons.length + " " + plural(lessons.length, "пара", "пары", "пар") + ".";
   const lines = lessons.map((l) =>
     String(l.time || "").split(/[-–]/)[0] + " " + l.subject + (roomOf(l) ? ", каб. " + roomOf(l) : ""));
-  return head + "\n" + lines.join("\n");
+  return head + "\n" + lines.join("\n") + (extra ? "\n\n" + extra : "");
+}
+
+function examLineFor(group, data, date) {
+  const e = ((data && data.entries) || []).find((x) => x.group === group && x.date === date);
+  if (!e) return "";
+  return "Экзамен" + (e.time ? " в " + e.time : "") + ": " + e.subject +
+    (e.room ? ", каб. " + e.room : "");
 }
 
 /* ---------- сообщения ---------- */
@@ -1305,10 +1312,19 @@ async function runCron(env) {
       "AND NOT EXISTS (SELECT 1 FROM digest_sent d WHERE d.chat_id = u.chat_id AND d.day = ?) LIMIT 30"
     ).bind(lp.minutes - 10, lp.minutes, lp.date).all()).results;
 
+    let examData = null;
+    if (due.length) examData = await getExams();
+    const tomorrow = isoDaysAgo(-1);
+
     const okIds = [];
     for (const u of due) {
       const lessons = day ? (day.groups[u.grp] || []).filter((l) => l.n > 0) : [];
-      const res = await say(env, u.chat_id, digestText(lp.date, lessons, day), appButton());
+      const notes = [];
+      const todayExam = examLineFor(u.grp, examData, lp.date);
+      if (todayExam) notes.push(todayExam);
+      const tomorrowExam = examLineFor(u.grp, examData, tomorrow);
+      if (tomorrowExam) notes.push("Завтра " + tomorrowExam);
+      const res = await say(env, u.chat_id, digestText(lp.date, lessons, day, notes.join("\n")), appButton());
       if (res && res.ok) okIds.push(u.chat_id);
     }
     if (okIds.length) {

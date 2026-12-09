@@ -37,6 +37,7 @@
     <section class="page" id="screen-today" data-screen="today" aria-label="Сегодня">
       <div id="alertSlot"></div>
       <div id="heroSlot"></div>
+      <div id="examNote"></div>
       <div id="todayNotes"></div>
       <ol class="pairs" id="todayList"></ol>
       <p class="stamp" id="todayStamp"></p>
@@ -48,6 +49,23 @@
       <div id="weekNotes"></div>
       <ol class="pairs" id="weekList"></ol>
       <p class="stamp" id="weekStamp"></p>
+    </section>
+
+    <section class="page" id="screen-exams" data-screen="exams" aria-label="Экзамены" hidden>
+      <h1 class="h1">Экзамены</h1>
+      <p class="hint" id="examsPeriod"></p>
+      <div class="exam-hero" id="examHero"></div>
+      <div class="exam-feed" id="examFeed"></div>
+      <div class="exam-actions" id="examActions" hidden>
+        <button type="button" class="row-btn" id="examCalendar">
+          <span>Все экзамены в календарь</span>
+          <span class="row-btn__act">.ics</span>
+        </button>
+        <button type="button" class="row-btn" id="examShare">
+          <span>Поделиться</span>
+          <span class="row-btn__act">отправить</span>
+        </button>
+      </div>
     </section>
 
     <section class="page" id="screen-calls" data-screen="calls" aria-label="Звонки">
@@ -145,12 +163,6 @@
         </button>
       </div>
 
-      <div class="card" id="examsCard" hidden>
-        <div class="card__title">Экзамены</div>
-        <p class="hint" id="examsHint"></p>
-        <div class="exams" id="examsList"></div>
-      </div>
-
       <div class="card">
         <div class="card__title">Обратная связь</div>
         <p class="hint">Чего не хватает или что неудобно? Напиши, читаю сам.</p>
@@ -174,7 +186,7 @@
         <a class="link" href="https://t.tb.ru/pm_short/88vom2l1UZH" target="_blank" rel="noopener">сказать спасибо деньгами</a>
         <p class="tiny">Перевод через Т-Банк, если он у тебя есть. Это не обязательно, приложение бесплатное и без рекламы.</p>
         <p class="tiny">Неофициальное приложение. При расхождении верить сайту и учебной части.</p>
-        <p class="tiny tiny--ver" id="appVer">версия 1.5</p>
+        <p class="tiny tiny--ver" id="appVer">версия 1.6</p>
       </div>
     </section>
 
@@ -189,6 +201,10 @@
     <button type="button" data-screen="week" class="tab">
       <span class="tab__ico"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h9" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
       <span>Неделя</span>
+    </button>
+    <button type="button" data-screen="exams" class="tab" hidden>
+      <span class="tab__ico"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M3.5 10h17M8 3.5v3M16 3.5v3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M8.5 14.5l2.2 2.2 4-4.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+      <span>Экзамены</span>
     </button>
     <button type="button" data-screen="calls" class="tab">
       <span class="tab__ico"><svg class="tab__clock" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.7"/><g class="hands"><path d="M12 7.5V12l3 2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></g></svg></span>

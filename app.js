@@ -4,7 +4,7 @@ const DAYS_SHORT = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
 const DAYS_FULL = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"];
 const MONTHS_GEN = ["января", "февраля", "марта", "апреля", "мая", "июня",
   "июля", "августа", "сентября", "октября", "ноября", "декабря"];
-const SCREENS = ["today", "week", "calls", "more"];
+let SCREENS = ["today", "week", "calls", "more"];
 const THEMES = ["paper", "night", "sunset", "polar"];
 const THEME_BG = {
   paper: "#f7f6f3",
@@ -758,6 +758,7 @@ function renderToday(animate) {
   $("todayList").hidden = !listHtml.trim();
   if (animate && listHtml.trim()) animateList($("todayList"));
   put("todayStamp", day ? stamp(day) : "");
+  renderExamNote();
   renderOffline();
 }
 
@@ -857,42 +858,197 @@ function renderOffline() {
   $("offline").hidden = !state.offline;
 }
 
-/* ---------- настройки: экран ---------- */
+/* ---------- экзамены ---------- */
 
-function renderExams() {
-  const card = $("examsCard");
-  if (!card) return;
+function upcomingExams() {
   const g = state.chosenGroup;
-  if (!exams || !g) {
-    card.hidden = true;
-    return;
-  }
-
+  if (!exams || !g) return [];
   const today = isoToday();
-  const tomorrow = isoPlus(1);
-  const list = exams.entries
+  return exams.entries
     .filter((e) => e.group === g && e.date >= today)
     .sort((a, b) => (a.date + (a.time || "")).localeCompare(b.date + (b.time || "")));
+}
 
+function daysUntil(iso) {
+  const a = new Date(iso + "T12:00:00");
+  const b = new Date(isoToday() + "T12:00:00");
+  return Math.round((a - b) / 86400000);
+}
+
+function examWhen(e) {
+  const d = new Date(e.date + "T12:00:00");
+  return DAYS_FULL[d.getDay()] + ", " + d.getDate() + " " + MONTHS_GEN[d.getMonth()];
+}
+
+function examMeta(e) {
+  return [e.time || "", e.room ? "каб. " + e.room : ""].filter(Boolean).join(" · ");
+}
+
+function renderExams() {
+  const hero = $("examHero");
+  const feed = $("examFeed");
+  const actions = $("examActions");
+  if (!hero || !feed) return;
+
+  const list = upcomingExams();
   if (!list.length) {
-    card.hidden = true;
+    hero.innerHTML = "";
+    feed.innerHTML = "";
+    if (actions) actions.hidden = true;
+    $("examsPeriod").textContent = "";
     return;
   }
 
-  card.hidden = false;
-  $("examsHint").textContent = g + (exams.period ? " · " + exams.period : "");
-  $("examsList").innerHTML = list.map((e) => {
-    const d = new Date(e.date + "T12:00:00");
-    const when = DAYS_FULL[d.getDay()] + ", " + d.getDate() + " " + MONTHS_GEN[d.getMonth()];
-    const badge = e.date === today ? "сегодня" : e.date === tomorrow ? "завтра" : "";
-    const meta = [e.room ? "каб. " + e.room : "", e.teacher || ""].filter(Boolean).join(" · ");
-    return '<div class="exam">' +
-      '<div class="exam__when">' + esc(when) + (e.time ? ", " + esc(e.time) : "") +
-      (badge ? ' <span class="exam__badge">' + badge + "</span>" : "") + "</div>" +
-      '<div class="exam__subject">' + esc(e.subject) + "</div>" +
-      (meta ? '<div class="exam__meta">' + esc(meta) + "</div>" : "") +
-      "</div>";
-  }).join("");
+  const first = list[0];
+  const left = daysUntil(first.date);
+  const rel = left <= 0 ? "сегодня" : left === 1 ? "завтра" :
+    "через " + left + " " + plural(left, "день", "дня", "дней");
+
+  hero.innerHTML =
+    '<div class="exam-hero__rel">' + esc(rel) + "</div>" +
+    '<div class="exam-hero__when">' + esc(examWhen(first)) + "</div>" +
+    '<div class="exam-hero__subject">' + esc(first.subject) + "</div>" +
+    '<div class="exam-hero__meta">' + esc(examMeta(first)) +
+    (first.teacher ? " · " + esc(first.teacher) : "") + "</div>";
+
+  const rest = list.slice(1);
+  feed.innerHTML = rest.length
+    ? '<div class="exam-feed__head">Дальше</div>' + rest.map((e) => {
+      const d = new Date(e.date + "T12:00:00");
+      return '<div class="exam-row">' +
+        '<div class="exam-row__date"><b>' + d.getDate() + "</b><span>" +
+        esc(MONTHS_GEN[d.getMonth()]) + "</span></div>" +
+        '<div class="exam-row__body">' +
+        '<div class="exam-row__subject">' + esc(e.subject) + "</div>" +
+        '<div class="exam-row__meta">' + esc(examWhen(e)) + " · " + esc(examMeta(e)) +
+        (e.teacher ? " · " + esc(e.teacher) : "") + "</div>" +
+        "</div></div>";
+    }).join("")
+    : "";
+
+  if (actions) actions.hidden = false;
+  $("examsPeriod").textContent = [
+    exams.period || "",
+    list.length + " " + plural(list.length, "экзамен", "экзамена", "экзаменов"),
+  ].filter(Boolean).join(" · ");
+}
+
+function renderExamNote() {
+  const box = $("examNote");
+  if (!box) return;
+  const g = state.chosenGroup;
+  if (!exams || !g) {
+    box.innerHTML = "";
+    return;
+  }
+  const today = isoToday();
+  const tomorrow = isoPlus(1);
+  const e = (exams.entries || []).find((x) =>
+    x.group === g && (x.date === today || x.date === tomorrow));
+  if (!e) {
+    box.innerHTML = "";
+    return;
+  }
+
+  const label = e.date === today ? "Сегодня экзамен" : "Завтра экзамен";
+  box.innerHTML = '<button type="button" class="exam-note' +
+    (e.date === today ? " exam-note--now" : "") + '">' +
+    '<span class="exam-note__label">' + label + "</span>" +
+    '<span class="exam-note__title">' + esc(e.subject) + "</span>" +
+    '<span class="exam-note__meta">' + esc(examMeta(e)) +
+    (e.teacher ? " · " + esc(e.teacher) : "") + "</span></button>";
+  const btn = box.querySelector("button");
+  if (btn) btn.addEventListener("click", () => goTo("exams"));
+}
+
+// Экзамены появляются в нижнем меню только когда они есть у выбранной группы.
+// Так в обычные недели лишняя вкладка не мешает.
+function syncExamsTab() {
+  const has = upcomingExams().length > 0;
+  const page = $("screen-exams");
+  const tab = document.querySelector('.tab[data-screen="exams"]');
+  const wanted = has
+    ? ["today", "week", "exams", "calls", "more"]
+    : ["today", "week", "calls", "more"];
+
+  const changed = SCREENS.length !== wanted.length;
+  SCREENS = wanted;
+  if (page) page.hidden = !has;
+  if (tab) tab.hidden = !has;
+  const tabs = $("tabs");
+  if (tabs) tabs.style.setProperty("--tabs", String(SCREENS.length));
+
+  if (!has && state.screen === "exams") {
+    goTo("today");
+  } else if (changed) {
+    const idx = SCREENS.indexOf(state.screen);
+    const at = idx >= 0 ? idx : 0;
+    setActive(at);
+    const main = $("main");
+    if (main) main.scrollTo({ left: at * main.clientWidth, behavior: "auto" });
+  }
+}
+
+function buildExamsIcs(list) {
+  if (!list || !list.length) return "";
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+  const out = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//CHKT//Exams//RU", "CALSCALE:GREGORIAN"];
+  for (const e of list) {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(e.time || "") || [0, "8", "00"];
+    const start = +m[1] * 60 + +m[2];
+    out.push("BEGIN:VEVENT");
+    out.push("UID:chkt-exam-" + e.date + "-" + e.group.replace(/[^A-Za-zА-Яа-я0-9-]/g, "") + "@chkt");
+    out.push("DTSTAMP:" + stamp);
+    out.push("DTSTART:" + icsTime(e.date, start));
+    out.push("DTEND:" + icsTime(e.date, start + 90));
+    out.push("SUMMARY:" + icsEscape("Экзамен · " + e.subject));
+    if (e.room) out.push("LOCATION:" + icsEscape("каб. " + e.room));
+    out.push("DESCRIPTION:" + icsEscape([e.teacher, e.group].filter(Boolean).join(" · ")));
+    out.push("BEGIN:VALARM", "TRIGGER:-P1D", "ACTION:DISPLAY", "DESCRIPTION:Экзамен завтра", "END:VALARM");
+    out.push("BEGIN:VALARM", "TRIGGER:-PT1H", "ACTION:DISPLAY", "DESCRIPTION:Экзамен через час", "END:VALARM");
+    out.push("END:VEVENT");
+  }
+  out.push("END:VCALENDAR");
+  return out.join("\r\n") + "\r\n";
+}
+
+function examToCalendar() {
+  const list = upcomingExams();
+  const ics = buildExamsIcs(list);
+  if (!ics) return;
+  haptic("soft");
+  const name = "chkt-exams-" + (state.group || "group") + ".ics";
+  const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
+  const file = new File([blob], name, { type: "text/calendar" });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    navigator.share({ files: [file], title: "Экзамены ЧКТ" }).catch(() => {});
+    return;
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+function shareExams() {
+  const list = upcomingExams();
+  if (!list.length) return;
+  const lines = list.map((e) => examWhen(e) + ", " + examMeta(e) + " · " + e.subject);
+  const text = "Экзамены ЧКТ · " + (state.group || "") + "\n" + lines.join("\n");
+  const url = APP_LINK + "?g=" + encodeURIComponent(state.group || "");
+  const t = getTg();
+  haptic("soft");
+  if (t && t.shareURL) {
+    try { t.shareURL(url, text); return; } catch (e) {}
+  }
+  if (navigator.share) {
+    navigator.share({ title: "Экзамены ЧКТ", text, url }).catch(() => {});
+    return;
+  }
+  if (navigator.clipboard) navigator.clipboard.writeText(text + "\n" + url).catch(() => {});
 }
 
 function renderMore() {
@@ -976,6 +1132,7 @@ function pickGroup(g) {
   renderToday(false);
   renderWeek(false);
   renderMore();
+  syncExamsTab();
   renderExams();
   sendVisit();
 }
@@ -1320,6 +1477,8 @@ function bind() {
   $("shareTomorrow").addEventListener("click", () => shareSchedule(isoPlus(1)));
   $("fbSend").addEventListener("click", sendFeedback);
   $("addCalendar").addEventListener("click", addToCalendar);
+  $("examCalendar").addEventListener("click", examToCalendar);
+  $("examShare").addEventListener("click", shareExams);
   $("newsClose").addEventListener("click", () => $("newsSheet").close());
   $("newsOk").addEventListener("click", () => $("newsSheet").close());
   $("newsSheet").addEventListener("close", markNewsSeen);
@@ -1386,6 +1545,7 @@ async function start() {
   renderWeek(false);
   renderCalls();
   renderMore();
+  syncExamsTab();
   renderExams();
   maybeShowNews();
   tickHero();
