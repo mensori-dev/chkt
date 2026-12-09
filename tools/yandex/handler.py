@@ -44,6 +44,7 @@ EXAMS_URL = "https://21chkt.ru/sites/default/files/files/studentu/raspisanie_ekz
 DATA = "/tmp/chkt"
 REFRESH_KEY = os.environ.get("REFRESH_KEY", "")
 WORKER_URL = (os.environ.get("WORKER_URL") or "").rstrip("/")
+TIMING = {"site_ms": 0}
 
 
 def gh(method, path, body=None):
@@ -120,6 +121,15 @@ def reply(code, payload, http):
     }
 
 
+def timed_collect(stats):
+    """Скачать PDF и запомнить, сколько на это ушло времени."""
+    started = time.time()
+    try:
+        return build.collect(True, DATA, stats)
+    finally:
+        TIMING["site_ms"] = int((time.time() - started) * 1000)
+
+
 def report(result):
     """Рассказать воркеру, как прошла проверка. Не должно ломать сборку."""
     if not WORKER_URL or not REFRESH_KEY:
@@ -131,7 +141,7 @@ def report(result):
         "days": int(result.get("days") or 0),
         "changed": bool((result.get("github") or {}).get("changed")),
         "exams": int(exams.get("entries") or 0),
-        "ms": int(result.get("ms") or 0),
+        "ms": int(result.get("site_ms") or result.get("ms") or 0),
         "note": str(result.get("error") or "")[:300],
     }
     try:
@@ -150,7 +160,7 @@ def report(result):
 def run():
     stats = {}
     try:
-        days = build.collect(True, DATA, stats)
+        days = timed_collect(stats)
     except Exception as e:
         traceback.print_exc()
         return {"ok": False, "error": "источник: " + str(e), "files": stats}
@@ -211,6 +221,7 @@ def handler(event, context):
         print(traceback.format_exc())
         result = {"ok": False, "error": str(e)}
     result["ms"] = int((time.time() - started) * 1000)
+    result["site_ms"] = TIMING.get("site_ms", 0)
     result["at"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     report(result)
     return reply(200 if result.get("ok") else 502, result, http)

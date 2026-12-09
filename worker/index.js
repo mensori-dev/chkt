@@ -1736,9 +1736,10 @@ async function adminPage(env, url) {
     "fetch(url+'&t='+Date.now(),{signal:ctl.signal,cache:'no-store'})" +
     ".then(function(r){return r.json();})" +
     ".then(function(j){" +
-    "var sec=String(Math.round((j.ms||0)/100)/10).replace('.',',');" +
+    "var site=String(Math.round((j.site_ms||j.ms||0)/100)/10).replace('.',',');" +
+    "var all=String(Math.round((j.ms||0)/100)/10).replace('.',',');" +
     "if(j.ok){" +
-    "var t='сайт ответил за '+sec+' с · дней: '+(j.days||0);" +
+    "var t='сайт ответил за '+site+' с · вся проверка '+all+' с · дней: '+(j.days||0);" +
     "if(j.exams&&j.exams.entries)t+=' · экзаменов: '+j.exams.entries;" +
     "t+=' · '+((j.github&&j.github.changed)?'новое расписание опубликовано':'изменений нет');" +
     "o.textContent=t+((j.github&&j.github.changed)?' · страница обновится через полминуты':' · обновляю страницу...');" +
