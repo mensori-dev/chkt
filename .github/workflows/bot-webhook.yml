@@ -2,6 +2,12 @@ name: bot-webhook
 
 on:
   workflow_dispatch:
+  # Правки воркера выкатываются сами: иначе после каждого изменения надо
+  # вручную жать «Run workflow» в GitHub.
+  push:
+    paths:
+      - "worker/**"
+      - ".github/workflows/bot-webhook.yml"
 
 permissions:
   contents: read
