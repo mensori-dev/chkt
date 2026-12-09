@@ -1634,7 +1634,9 @@ async function adminPage(env, url) {
   let schedRange = "";
   try {
     const s = await getSchedule();
-    if (s && s.generatedAt) scheduleStamp = new Date(s.generatedAt).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" });
+    if (s && s.generatedAt) scheduleStamp = new Date(s.generatedAt).toLocaleString("ru-RU", {
+      timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
+    });
     const list = (s && s.days) || [];
     schedDays = list.length;
     for (const d of list) {
@@ -1739,8 +1741,8 @@ async function adminPage(env, url) {
     "var t='сайт ответил за '+sec+' с · дней: '+(j.days||0);" +
     "if(j.exams&&j.exams.entries)t+=' · экзаменов: '+j.exams.entries;" +
     "t+=' · '+((j.github&&j.github.changed)?'новое расписание опубликовано':'изменений нет');" +
-    "o.textContent=t;" +
-    "if(j.github&&j.github.changed)setTimeout(function(){location.reload();},25000);" +
+    "o.textContent=t+((j.github&&j.github.changed)?' · страница обновится через полминуты':' · обновляю страницу...');" +
+    "setTimeout(function(){location.reload();},(j.github&&j.github.changed)?25000:8000);" +
     "}else{o.textContent='не получилось: '+(j.error||'без объяснения');}" +
     "})" +
     ".catch(function(e){o.textContent='не получилось: '+(e&&e.name==='AbortError'?'сайт не ответил за 150 секунд':(e&&e.message)||e);})" +

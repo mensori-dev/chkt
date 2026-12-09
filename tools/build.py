@@ -11,6 +11,7 @@ import os
 import sys
 import json
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone, timedelta
 from email.utils import parsedate_to_datetime
@@ -27,21 +28,25 @@ MIN_GROUPS = 15
 MIN_LESSONS = 80
 
 
-def fetch(stem, path):
+def fetch(stem, path, timeout=20, attempts=2):
+    """Скачать PDF. Таймаут короткий: если сайт недоступен, лучше честно
+    сказать об этом за полминуты, чем висеть до лимита функции."""
     url = BASE + stem + ".pdf"
     last = None
-    for attempt in range(3):
+    for attempt in range(attempts):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "chkt-schedule/1.0"})
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
                 body = r.read()
                 modified = r.headers.get("Last-Modified")
             with open(path, "wb") as f:
                 f.write(body)
             return modified
+        except urllib.error.HTTPError:
+            raise
         except Exception as e:
             last = e
-            time.sleep(2)
+            time.sleep(1)
     raise last
 
 
@@ -65,15 +70,19 @@ def check_day(day):
     return None
 
 
-def collect(download=True, data_dir=None, stats=None):
+def collect(download=True, data_dir=None, stats=None, budget=70):
     """Скачать и разобрать PDF. Возвращает дни, прошедшие проверку.
 
     stats — необязательный словарь: заполняется по каждому дню сведениями о
     скачивании (ok, ms, error), чтобы вызывающий мог рассказать, что именно
     сломалось на стороне сайта колледжа.
+
+    budget — сколько секунд всего отводится на скачивание. Если сайт недоступен,
+    сборка прекращается сразу, а не висит до лимита функции.
     """
     data_dir = data_dir or DATA
     os.makedirs(data_dir, exist_ok=True)
+    started_all = time.time()
     days = []
     for stem in FILES:
         path = os.path.join(data_dir, stem + ".pdf")
@@ -82,16 +91,27 @@ def collect(download=True, data_dir=None, stats=None):
             stats[stem] = info
         lm = None
         if download:
+            if time.time() - started_all > budget:
+                info["error"] = "не успел: сайт слишком долго не отвечает"
+                print("%s: не успел, прекращаю скачивание" % stem)
+                break
             started = time.time()
             try:
                 lm = fetch(stem, path)
                 info["ms"] = int((time.time() - started) * 1000)
+            except urllib.error.HTTPError as e:
+                info["ms"] = int((time.time() - started) * 1000)
+                info["error"] = "http %d" % e.code
+                print("%s: http %d" % (stem, e.code))
+                if e.code != 404:
+                    break
+                continue
             except Exception as e:
                 info["ms"] = int((time.time() - started) * 1000)
                 info["error"] = str(e) or e.__class__.__name__
-                print("%s: не скачался (%s)" % (stem, e))
-                if not os.path.isfile(path):
-                    continue
+                print("%s: не скачался (%s), прекращаю" % (stem, e))
+                # Сайт не отвечает: остальные файлы всё равно не скачаются.
+                break
         if not os.path.isfile(path):
             info["error"] = info.get("error") or "файла нет"
             print("%s: файла нет, пропускаю" % stem)
