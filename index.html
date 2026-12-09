@@ -7,12 +7,22 @@
 <meta name="theme-color" content="#f7f6f3">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231f6b4f'/%3E%3Cpath d='M9 13h14M9 18h14M9 23h9' stroke='%23fff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="fonts.css">
-<link rel="stylesheet" href="app.css?v=12">
+<link rel="stylesheet" href="app.css?v=13">
 <script src="telegram-web-app.js" onload="window.__onTgScript&&window.__onTgScript()"></script>
 </head>
 <body>
 
-<div class="bg" aria-hidden="true"><span class="bg__a"></span><span class="bg__b"></span><span class="bg__c"></span><span class="bg__grain"></span><div class="snow" id="snow" hidden></div></div>
+<div class="bg" aria-hidden="true">
+  <span class="bg__a"></span><span class="bg__b"></span><span class="bg__c"></span>
+  <span class="bg__aurora"></span>
+  <svg class="bg__lines" viewBox="0 0 400 900" preserveAspectRatio="none">
+    <path d="M-40 210 C 70 150, 150 300, 250 250 S 400 190, 440 260"/>
+    <path d="M-40 470 C 80 400, 160 560, 270 500 S 410 430, 450 500"/>
+    <path d="M-40 640 C 90 590, 180 710, 300 660 S 420 620, 460 680"/>
+  </svg>
+  <span class="bg__photo"></span><span class="bg__scrim"></span>
+  <span class="bg__grain"></span><div class="snow" id="snow" hidden></div>
+</div>
 
 <div class="splash" id="splash">
   <div class="splash__mark"><span>Ч</span><span>К</span><span>Т</span></div>
@@ -104,6 +114,46 @@
           </button>
         </div>
         <p class="hint" id="glassHint"></p>
+      </div>
+
+      <div class="card">
+        <div class="card__title">Фон</div>
+        <div class="tiles tiles--3" id="bgModePicker">
+          <button type="button" class="tile" data-bgmode="theme"><span class="tile__name">Как в теме</span></button>
+          <button type="button" class="tile" data-bgmode="custom"><span class="tile__name">Свои цвета</span></button>
+          <button type="button" class="tile" data-bgmode="image"><span class="tile__name">Обои</span></button>
+        </div>
+
+        <div class="bgpanel" id="bgCustom" hidden>
+          <label class="colpick"><input type="color" id="bgC1" value="#7c3aed" aria-label="Первый цвет"><span>цвет 1</span></label>
+          <label class="colpick"><input type="color" id="bgC2" value="#4f46e5" aria-label="Второй цвет"><span>цвет 2</span></label>
+        </div>
+
+        <div class="bgpanel" id="bgImage" hidden>
+          <button type="button" class="row-btn" id="bgUpload">
+            <span>Загрузить фото</span>
+            <span class="row-btn__act">выбрать</span>
+          </button>
+          <input type="file" id="bgFile" accept="image/*" hidden>
+          <button type="button" class="row-btn" id="bgClear">
+            <span>Убрать фото</span>
+            <span class="row-btn__act">сброс</span>
+          </button>
+        </div>
+
+        <div class="sett sett--stack" id="bgDimRow" hidden>
+          <span class="sett__label">Затемнение</span>
+          <span class="sett__val" id="bgDimVal">42%</span>
+        </div>
+        <input type="range" id="bgDim" min="0" max="80" value="42" hidden aria-label="Затемнение фона">
+
+        <label class="sett sett--switch" id="bgBlurRow" hidden>
+          <span class="sett__label">Размыть фон</span>
+          <input type="checkbox" id="bgBlur">
+          <span class="switch" aria-hidden="true"></span>
+        </label>
+
+        <p class="hint" id="bgHint"></p>
       </div>
 
       <div class="card">
@@ -256,6 +306,6 @@
   </dialog>
 
 </div>
-<script src="app.js?v=13"></script>
+<script src="app.js?v=14"></script>
 </body>
 </html>

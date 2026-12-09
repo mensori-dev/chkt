@@ -1968,38 +1968,68 @@ function esc(s) {
 }
 
 const ADMIN_CSS = `
-body{margin:0;background:#f4f3ef;color:#14181c;font:15px/1.45 -apple-system,Segoe UI,Roboto,sans-serif}
-.wrap{max-width:760px;margin:0 auto;padding:20px 16px 60px}
+*{box-sizing:border-box}
+body{margin:0;background:#0a0614;color:#f0eaff;font:15px/1.45 "Golos Text",-apple-system,Segoe UI,Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+body::before{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;background:
+radial-gradient(60% 50% at 12% 0%,rgba(124,58,237,.42),transparent 70%),
+radial-gradient(50% 40% at 92% 6%,rgba(99,102,241,.2),transparent 70%),
+radial-gradient(60% 50% at 50% 112%,rgba(76,29,149,.5),transparent 70%),#0a0614}
+.wrap{position:relative;z-index:1;max-width:1080px;margin:0 auto;padding:22px 16px 70px}
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+.logo{display:flex;gap:10px;align-items:center}
+.logo i{width:34px;height:34px;border-radius:11px;background:linear-gradient(135deg,#c084fc,#7c3aed);display:grid;place-items:center;font-style:normal;font-weight:700;color:#150625;box-shadow:inset 0 1px 0 rgba(255,255,255,.4),0 10px 24px -10px rgba(168,85,247,.9)}
+.logo b{display:block;font-size:16px;letter-spacing:-.01em}
+.logo small{display:block;color:#a996d2;font-size:11.5px;margin-top:2px}
+.status{display:flex;align-items:center;gap:7px;font-size:11.5px;color:#a996d2}
+.status i{width:7px;height:7px;border-radius:50%;background:#a855f7;box-shadow:0 0 0 4px rgba(168,85,247,.18),0 0 12px #a855f7}
 h1{font-size:20px;margin:0 0 4px}
-h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#6b7075;margin:0 0 10px}
-.muted{color:#6b7075;font-size:12.5px;line-height:1.4}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:16px 0}
-.card{background:#fff;border:1px solid #e3e0d8;border-radius:12px;padding:12px}
-.card b{display:block;font-size:26px;line-height:1.1}
-.card span{font-size:12px;color:#6b7075}
-section{background:#fff;border:1px solid #e3e0d8;border-radius:12px;padding:14px;margin-top:12px}
-details{background:#fff;border:1px solid #e3e0d8;border-radius:12px;padding:12px 14px;margin-top:12px}
-summary{cursor:pointer;font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:#6b7075}
-table{width:100%;border-collapse:collapse;font-size:14px}
-th{text-align:left;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#6b7075;font-weight:600}
-td,th{padding:6px 4px;border-top:1px solid #eeeae2}
+h2{font-size:11.5px;letter-spacing:.12em;text-transform:uppercase;color:#a996d2;margin:0 0 10px}
+.muted{color:#a996d2;font-size:12.5px;line-height:1.45}
+.tabs{position:sticky;top:0;z-index:6;display:flex;gap:4px;overflow-x:auto;padding:6px;margin:0 -6px 14px;background:rgba(10,6,20,.74);backdrop-filter:blur(18px) saturate(150%);-webkit-backdrop-filter:blur(18px) saturate(150%);border-bottom:1px solid rgba(255,255,255,.08);scrollbar-width:none}
+.tabs::-webkit-scrollbar{display:none}
+.tabs button{flex:0 0 auto;font:inherit;font-size:12.5px;color:#a996d2;background:transparent;border:0;padding:8px 13px;border-radius:999px;cursor:pointer;white-space:nowrap}
+.tabs button.on{background:linear-gradient(160deg,#a855f7,#6d28d9);color:#fff;box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 10px 22px -12px rgba(168,85,247,.9)}
+.panel[hidden]{display:none}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin:0 0 12px}
+.card,section,details{background:linear-gradient(155deg,rgba(255,255,255,.1),rgba(255,255,255,.03));border:1px solid rgba(255,255,255,.12);border-radius:18px;box-shadow:inset 0 1px 0 rgba(255,255,255,.14)}
+.card{padding:14px}
+.card b{display:block;font-size:30px;line-height:1;letter-spacing:-.03em}
+.card span{display:block;font-size:11.5px;color:#a996d2;margin-top:7px;line-height:1.35}
+section{padding:15px;margin-top:12px}
+section:first-child{margin-top:0}
+details{padding:13px 15px;margin-top:12px}
+summary{cursor:pointer;font-size:11.5px;letter-spacing:.1em;text-transform:uppercase;color:#a996d2;font-weight:600}
+table{width:100%;border-collapse:collapse;font-size:13.5px}
+th{text-align:left;font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:#a996d2;font-weight:600}
+td,th{padding:7px 5px;border-top:1px solid rgba(255,255,255,.08)}
 tr:first-child td,tr:first-child th{border-top:0}
 .num{text-align:right;position:relative}
-.bar{position:absolute;left:0;bottom:2px;height:2px;background:#1f6b4f;border-radius:2px;opacity:.5}
-.rel,.btn{display:inline-block;margin:4px 4px 4px 0;padding:9px 14px;border:0;border-radius:10px;background:#1f6b4f;color:#fff;text-decoration:none;font-size:14px;cursor:pointer}
-.btn[disabled]{opacity:.55;cursor:default}
+.bar{position:absolute;left:0;bottom:2px;height:2px;background:linear-gradient(90deg,#a855f7,#6366f1);border-radius:2px;opacity:.7}
+.btn,.rel{display:inline-block;margin:6px 6px 0 0;padding:10px 15px;border:0;border-radius:12px;background:linear-gradient(160deg,#a855f7,#6d28d9);color:#fff;text-decoration:none;font-size:13.5px;font-weight:600;cursor:pointer;box-shadow:inset 0 1px 0 rgba(255,255,255,.32),0 14px 26px -16px rgba(168,85,247,.9)}
+.btn--ghost{background:rgba(255,255,255,.07);color:#e2d6f8;border:1px solid rgba(255,255,255,.12);box-shadow:none}
+.btn[disabled]{opacity:.5;cursor:default}
 #srcOut{min-height:18px}
-.btn--ghost{background:#eeeae2;color:#14181c}
-textarea{width:100%;box-sizing:border-box;min-height:96px;padding:10px 12px;border:1px solid #e3e0d8;border-radius:10px;font:inherit;font-size:14px;resize:vertical;background:#fbfaf7}
+textarea,.input{width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid rgba(255,255,255,.12);border-radius:12px;font:inherit;font-size:13.5px;color:#f0eaff;background:rgba(0,0,0,.28);resize:vertical}
+textarea{min-height:96px}
 .radios{margin:8px 0}
 .radios label{display:block;font-size:13.5px;margin:4px 0}
-.flash{background:#e5f0ea;border:1px solid #bcd7c8;border-radius:10px;padding:10px 12px;margin:12px 0;font-size:13.5px}
-.fb{border-top:1px solid #eeeae2;padding:10px 0}
+.flash{background:linear-gradient(155deg,rgba(168,85,247,.22),rgba(124,58,237,.08));border:1px solid rgba(168,85,247,.34);border-radius:14px;padding:11px 13px;margin:12px 0;font-size:13.5px}
+.fb{border-top:1px solid rgba(255,255,255,.08);padding:11px 0}
 .fb:first-of-type{border-top:0;padding-top:0}
-.fb__head{font-size:12.5px;color:#6b7075}
+.fb__head{font-size:12.5px;color:#a996d2}
 .fb__text{white-space:pre-wrap;font-size:14px;margin:4px 0 6px}
-.fb__ans{background:#e5f0ea;border-radius:8px;padding:6px 8px;font-size:13px;margin:6px 0}
-.pre{white-space:pre-wrap;background:#fbfaf7;border:1px solid #e3e0d8;border-radius:10px;padding:10px 12px;font-size:14px}
+.fb__ans{background:rgba(168,85,247,.14);border-radius:10px;padding:7px 9px;font-size:13px;margin:6px 0}
+.pre{white-space:pre-wrap;background:rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.1);border-radius:12px;padding:11px 13px;font-size:14px}
+a{color:#c4a7ff}
+@media (max-width:640px){
+.wrap{padding:18px 12px 60px}
+.cards{grid-template-columns:repeat(2,1fr)}
+table{display:table;overflow:visible;white-space:normal;font-size:12.5px}
+.gt th:nth-child(3),.gt td:nth-child(3),.gt th:nth-child(4),.gt td:nth-child(4){display:none}
+.gt td,.gt th{padding:8px 4px}
+.gt .btn{padding:8px 10px;font-size:12px;margin:0}
+.logo small{max-width:220px}
+}
 `;
 
 const FLASH = {
@@ -2131,7 +2161,7 @@ async function adminPage(env, url) {
   }).join("") : '<p class="muted">Пока ни одного сообщения. Как появится, будет здесь.</p>';
 
   const groupBlock = groupList.length
-    ? '<table><tr><th>чат</th><th>группа</th><th>сводка</th><th>изменения</th><th></th></tr>' +
+    ? '<table class="gt"><tr><th>чат</th><th>группа</th><th>сводка</th><th>изменения</th><th></th></tr>' +
       groupList.map((g) =>
         "<tr><td>" + esc(g.title || g.chat_id) + "</td>" +
         "<td>" + esc(g.grp || "не выбрана") + "</td>" +
@@ -2233,9 +2263,20 @@ async function adminPage(env, url) {
 <meta name="robots" content="noindex">
 <title>Админка ЧКТ</title>
 <style>${ADMIN_CSS}</style></head><body><div class="wrap">
-<h1>Расписание ЧКТ</h1>
-<p class="muted">данные обновлены: ${esc(scheduleStamp)} · крон: ${esc(lastCron || "ещё не запускался")} · сборка: ${esc(lastBuild || "ещё не было")}</p>
+<header class="top">
+ <div class="logo"><i>Ч</i><div><b>ЧКТ · панель</b><small>данные обновлены: ${esc(scheduleStamp)} · крон: ${esc(lastCron || "ещё не запускался")} · сборка: ${esc(lastBuild || "ещё не было")}</small></div></div>
+ <div class="status"><i></i> работает</div>
+</header>
 ${flash}
+<nav class="tabs" id="admTabs">
+ <button type="button" data-tab="overview" class="on">Сводка</button>
+ <button type="button" data-tab="groups">Группы${groupActive ? " · " + groupActive : ""}</button>
+ <button type="button" data-tab="broadcast">Рассылка</button>
+ <button type="button" data-tab="feedback">Обратная связь${fbUnread ? " · " + fbUnread : ""}</button>
+ <button type="button" data-tab="tech">Техника</button>
+</nav>
+
+<div class="panel" data-panel="overview">
 <div class="cards">
 <div class="card"><b>${total}</b><span>в боте всего<br>кто нажимал Start</span></div>
 <div class="card"><b>${withGroup}</b><span>с группой<br>реально пользуются</span></div>
@@ -2260,23 +2301,35 @@ ${refreshJs}
 ${rows(topApp)}
 ${topBot.length ? "<p class=\"muted\" style=\"margin-top:12px\">группы у бота</p>" + rows(topBot) : ""}
 </details>
-<details><summary>Группы · ${groupActive}</summary>
+</div>
+
+<div class="panel" data-panel="groups" hidden>
+<section><h2>Группы · ${groupActive}</h2>
 <p class="muted">чатов: ${groupActive}, с выбранной группой: ${groupReady}${lastGroupDigest ? " · последняя сводка: " + esc(lastGroupDigest) : ""}</p>
 ${addGroupLink}
 ${groupBlock}
-</details>
+</section>
+</div>
+
+<div class="panel" data-panel="broadcast" hidden>
 <section><h2>Рассылка</h2>
 ${broadcastBlock}
 <p class="muted">последняя: ${esc(lastBroadcast || "ещё не рассылали")}</p>
 <form method="post" action="/admin?key=${key}" style="margin-top:10px">
 <label class="muted" for="ac">мой chat_id для теста (узнать: напиши боту /id)</label>
-<input id="ac" name="chat_id" value="${esc(adminChat)}" inputmode="numeric" placeholder="123456789" style="width:100%;box-sizing:border-box;padding:9px 12px;border:1px solid #e3e0d8;border-radius:10px;font:inherit;margin-top:4px">
+<input class="input" id="ac" name="chat_id" value="${esc(adminChat)}" inputmode="numeric" placeholder="123456789" style="margin-top:4px">
 <button class="btn btn--ghost" name="action" value="admin_chat">Сохранить</button>
 </form>
 </section>
+</div>
+
+<div class="panel" data-panel="feedback" hidden>
 <section><h2>Фидбек${fbUnread ? " · новых " + fbUnread : ""}</h2>
 ${fbBlock}
 </section>
+</div>
+
+<div class="panel" data-panel="tech" hidden>
 <section><h2>Техника</h2>
 <p class="muted">вебхук: ${esc(lastWebhook || "ещё не проверял")}${lastWebhookFix ? " · чинил: " + esc(lastWebhookFix) : ""}</p>
 <p class="muted">рассылка о новом расписании: ${esc(lastAnnounce || "ещё не было")}</p><p class="muted">релиз: ${esc(lastRelease || "ещё не рассылали")}${curVersion ? " · версия " + esc(curVersion) : ""}</p>
@@ -2284,6 +2337,32 @@ ${rq ? '<p class="muted">релиз ' + esc(rq.v || "") + " идёт: отпра
 ${curVersion && !releaseSent && !rq ? '<a class="rel" href="/release?key=' + encodeURIComponent(env.ADMIN_KEY) + "&v=" + encodeURIComponent(curVersion) + '">разослать «что нового»</a>' : ""}
 ${srcKey ? '<form method="post" action="/admin?key=' + key + '" style="margin-top:8px"><button class="btn btn--ghost" name="action" value="src_reset">Сбросить ключ проверки</button></form>' : ""}
 </section>
+</div>
+
+<script>
+(function () {
+  var tabs = document.querySelectorAll("#admTabs [data-tab]");
+  var panels = document.querySelectorAll("[data-panel]");
+  function show(name) {
+    var found = false;
+    panels.forEach(function (p) {
+      var on = p.dataset.panel === name;
+      p.hidden = !on;
+      if (on) found = true;
+    });
+    if (!found) return;
+    tabs.forEach(function (t) { t.classList.toggle("on", t.dataset.tab === name); });
+    try { localStorage.setItem("chkt.adm.tab", name); } catch (e) {}
+  }
+  tabs.forEach(function (t) {
+    t.addEventListener("click", function () { show(t.dataset.tab); });
+  });
+  var start = "overview";
+  try { start = localStorage.getItem("chkt.adm.tab") || "overview"; } catch (e) {}
+  if (!document.querySelector('[data-panel="' + start + '"]')) start = "overview";
+  show(start);
+})();
+</script>
 </div></body></html>`;
 }
 

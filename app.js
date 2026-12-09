@@ -5,12 +5,20 @@ const DAYS_FULL = ["воскресенье", "понедельник", "втор
 const MONTHS_GEN = ["января", "февраля", "марта", "апреля", "мая", "июня",
   "июля", "августа", "сентября", "октября", "ноября", "декабря"];
 let SCREENS = ["today", "week", "calls", "more"];
-const THEMES = ["paper", "night", "sunset", "polar"];
+const THEMES = ["paper", "violet", "night", "sunset", "polar"];
+const THEME_LABEL = {
+  paper: "Бумага",
+  violet: "Фиолет",
+  night: "Ночь",
+  sunset: "Закат",
+  polar: "Полярное",
+};
 const THEME_BG = {
-  paper: "#f7f6f3",
-  night: "#0f1418",
-  sunset: "#fdf4ee",
-  polar: "#0b1120",
+  paper: "#f6f2e9",
+  violet: "#12051f",
+  night: "#0b1018",
+  sunset: "#fdf0e8",
+  polar: "#06161a",
 };
 const SETTINGS_KEY = "chkt.settings.v1";
 const CACHE_KEY = "chkt.cache.v1";
@@ -26,12 +34,20 @@ const state = {
 
 const defaults = {
   theme: "auto",
-  glass: "off",
+  glass: "matte",
   motion: "full",
   size: "normal",
   compact: false,
   teacher: true,
   snow: "auto",
+  bg: {
+    mode: "theme",
+    c1: "#7c3aed",
+    c2: "#4f46e5",
+    dim: 42,
+    blur: true,
+    image: "",
+  },
   firstRun: true,
 };
 
@@ -161,16 +177,32 @@ window.__onTgScript = function () {
 function loadSettings() {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    if (raw) return Object.assign({}, defaults, JSON.parse(raw), { firstRun: false });
+    if (raw) {
+      const s = Object.assign({}, defaults, JSON.parse(raw), { firstRun: false });
+      s.bg = Object.assign({}, defaults.bg, s.bg || {});
+      return s;
+    }
   } catch (e) {}
   const s = Object.assign({}, defaults);
+  s.bg = Object.assign({}, defaults.bg);
+  if (lowEnd()) s.glass = "off";
   if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) s.motion = "reduced";
   return s;
 }
 
 function saveSettings() {
   const { firstRun, ...rest } = settings;
-  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(rest)); } catch (e) {}
+  rest.bg = rest.bg || {};
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(rest));
+  } catch (e) {
+    if (rest.bg && rest.bg.image) {
+      rest.bg = Object.assign({}, rest.bg, { image: "" });
+      try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(rest)); } catch (e2) {}
+      const hint = $("bgHint");
+      if (hint) hint.textContent = "Фото не влезло в память телефона. Попробуй картинку поменьше.";
+    }
+  }
 }
 
 function lowEnd() {
@@ -187,7 +219,7 @@ function isDarkSystem() {
 
 function resolvedTheme() {
   if (settings.theme !== "auto") return settings.theme;
-  return isDarkSystem() ? "night" : "paper";
+  return isDarkSystem() ? "violet" : "paper";
 }
 
 function applyTheme() {
@@ -198,11 +230,103 @@ function applyTheme() {
   root.dataset.motion = settings.motion;
   root.dataset.size = settings.size;
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute("content", THEME_BG[th] || "#f7f6f3");
+  if (meta) meta.setAttribute("content", THEME_BG[th] || "#f6f3ee");
   const t = getTg();
   if (t && t.setHeaderColor) {
     try { t.setHeaderColor(THEME_BG[th]); } catch (e) {}
   }
+  applyBg();
+}
+
+function applyBg() {
+  const root = document.documentElement;
+  const bg = settings.bg || {};
+  const mode = bg.mode || "theme";
+  root.dataset.bg = mode;
+
+  if (mode === "custom") {
+    root.style.setProperty("--glow-a", bg.c1 || "#7c3aed");
+    root.style.setProperty("--glow-b", bg.c2 || "#4f46e5");
+    root.style.setProperty("--glow-c", bg.c1 || "#7c3aed");
+  } else {
+    root.style.removeProperty("--glow-a");
+    root.style.removeProperty("--glow-b");
+    root.style.removeProperty("--glow-c");
+  }
+
+  if (mode === "image" && bg.image) {
+    root.style.setProperty("--photo", 'url("' + bg.image + '")');
+  } else {
+    root.style.removeProperty("--photo");
+  }
+
+  root.style.setProperty("--photo-dim", String((Number(bg.dim) || 0) / 100));
+  root.style.setProperty("--photo-blur", (bg.blur ? 10 : 0) + "px");
+}
+
+function setBg(patch) {
+  if (patch.mode && patch.mode !== "theme" &&
+    (settings.theme === "paper" || settings.theme === "sunset" ||
+      (settings.theme === "auto" && !isDarkSystem()))) {
+    settings.theme = "violet";
+  }
+  settings.bg = Object.assign({}, settings.bg, patch);
+  settings.firstRun = false;
+  saveSettings();
+  applyBg();
+}
+
+function compressImage(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const max = 1400;
+      const scale = Math.min(1, max / Math.max(img.width, img.height));
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      c.getContext("2d").drawImage(img, 0, 0, w, h);
+      URL.revokeObjectURL(url);
+      try {
+        resolve(c.toDataURL("image/jpeg", 0.82));
+      } catch (e) {
+        reject(e);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("bad image"));
+    };
+    img.src = url;
+  });
+}
+
+function brightnessOf(dataUrl) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement("canvas");
+      c.width = 24;
+      c.height = 24;
+      const ctx = c.getContext("2d");
+      ctx.drawImage(img, 0, 0, 24, 24);
+      let sum = 0;
+      try {
+        const px = ctx.getImageData(0, 0, 24, 24).data;
+        for (let i = 0; i < px.length; i += 4) {
+          sum += 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+        }
+        resolve(sum / (px.length / 4));
+      } catch (e) {
+        resolve(120);
+      }
+    };
+    img.onerror = () => resolve(120);
+    img.src = dataUrl;
+  });
 }
 
 function setSetting(key, value) {
@@ -1067,13 +1191,32 @@ function renderMore() {
       '<span class="theme__sw"></span><span class="theme__name">Система</span></button>' +
       THEMES.map((t) =>
         '<button type="button" class="theme" data-theme-swatch="' + t + '" data-theme-pick="' + t + '">' +
-        '<span class="theme__sw"></span><span class="theme__name">' + ({
-          paper: "Бумага", night: "Ночь", sunset: "Закат", polar: "Полярное",
-        })[t] + "</span></button>").join("");
+        '<span class="theme__sw"></span><span class="theme__name">' + THEME_LABEL[t] + "</span></button>").join("");
   }
   themeBox.querySelectorAll(".theme").forEach((b) => {
     b.classList.toggle("is-on", b.dataset.themePick === settings.theme);
   });
+
+  const bg = settings.bg;
+  pick("bgModePicker", "bgmode", bg.mode);
+  $("bgCustom").hidden = bg.mode !== "custom";
+  $("bgImage").hidden = bg.mode !== "image";
+  const photo = bg.mode === "image";
+  $("bgDimRow").hidden = !photo;
+  $("bgDim").hidden = !photo;
+  $("bgBlurRow").hidden = !photo;
+  $("bgC1").value = bg.c1;
+  $("bgC2").value = bg.c2;
+  $("bgDim").value = bg.dim;
+  $("bgDimVal").textContent = bg.dim + "%";
+  $("bgBlur").checked = !!bg.blur;
+  $("bgHint").textContent =
+    bg.mode === "custom" ? "Два цвета смешиваются в мягкие пятна. Выбирай спокойные, чтобы текст читался."
+    : bg.mode === "image"
+      ? (bg.image
+        ? "Фото хранится только на этом устройстве. Затемнение можно поправить."
+        : "Выбери фото. Оно сожмётся и останется на этом устройстве.")
+      : "Фон меняется вместе с темой. Можно смешать свои цвета или поставить фото.";
 
   pick("glassPicker", "glass", settings.glass);
   pick("motionPicker", "motion", settings.motion);
@@ -1087,7 +1230,7 @@ function renderMore() {
 
   $("glassHint").textContent = lowEnd()
     ? "Телефон слабоват для размытия: если начнёт тормозить, верни «Выкл»."
-    : "Размывает шапку и меню, а под шторками мылится фон. Список остаётся чётким.";
+    : "Размывает шапку, карточки и меню. Список пар остаётся чётким.";
 
   if (state.data && state.data.generatedAt) {
     const g = new Date(state.data.generatedAt);
@@ -1456,6 +1599,53 @@ function bind() {
     const b = e.target.closest("[data-glass]");
     if (!b) return;
     setSetting("glass", b.dataset.glass);
+  });
+
+  $("bgModePicker").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-bgmode]");
+    if (!b) return;
+    const mode = b.dataset.bgmode;
+    setBg({ mode });
+    applyTheme();
+    renderMore();
+    haptic("soft");
+  });
+
+  $("bgC1").addEventListener("input", (e) => setBg({ c1: e.target.value }));
+  $("bgC2").addEventListener("input", (e) => setBg({ c2: e.target.value }));
+
+  $("bgDim").addEventListener("input", (e) => {
+    const v = Number(e.target.value);
+    $("bgDimVal").textContent = v + "%";
+    setBg({ dim: v });
+  });
+
+  $("bgBlur").addEventListener("change", (e) => setBg({ blur: e.target.checked }));
+
+  $("bgUpload").addEventListener("click", () => $("bgFile").click());
+
+  $("bgFile").addEventListener("change", async (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    $("bgHint").textContent = "Сжимаю фото…";
+    try {
+      const data = await compressImage(f);
+      const lum = await brightnessOf(data);
+      const dim = Math.max(28, Math.min(62, Math.round(30 + (lum / 255) * 30)));
+      setBg({ mode: "image", image: data, dim });
+      applyTheme();
+      renderMore();
+      haptic("select");
+    } catch (err) {
+      $("bgHint").textContent = "Не получилось прочитать фото. Попробуй другое.";
+    }
+    e.target.value = "";
+  });
+
+  $("bgClear").addEventListener("click", () => {
+    setBg({ image: "" });
+    applyTheme();
+    renderMore();
   });
 
   $("motionPicker").addEventListener("click", (e) => {
