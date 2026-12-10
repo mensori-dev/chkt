@@ -1842,9 +1842,12 @@ input[type="range"] {
   font-size: 13.5px;
   font-weight: 560;
   cursor: pointer;
+  touch-action: manipulation;
+  transition: color .12s ease;
 }
 
 .seg__btn.is-on { color: var(--text); }
+.seg__btn:active { color: var(--text); }
 
 /* Смена панели: короткий подъём, только opacity и transform. */
 .refpanel { animation: ref-in .26s var(--ease) both; }
@@ -1861,6 +1864,17 @@ input[type="range"] {
   flex-direction: column;
   gap: 6px;
   padding: 0 0 18px;
+  transition: opacity .08s ease, transform .08s ease;
+}
+
+/* Список и карточка меняются местами коротким кроссфейдом:
+   только opacity и transform, высоту не трогаем. */
+.teachers.is-out { opacity: 0; transform: translateY(-4px); }
+.teachers.is-in { animation: teach-in .18s var(--ease); }
+
+@keyframes teach-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
 }
 
 .teach {
@@ -1878,9 +1892,11 @@ input[type="range"] {
   font-size: 14.5px;
   text-align: left;
   cursor: pointer;
+  touch-action: manipulation;
+  transition: transform .14s ease, background-color .14s ease;
 }
 
-.teach:active { transform: scale(.985); }
+.teach:active { transform: scale(.99); background: var(--surface-2); }
 
 .teach__count { color: var(--muted); font-size: 12px; white-space: nowrap; }
 
@@ -1890,6 +1906,8 @@ input[type="range"] {
   color: var(--muted);
   font-size: 13.5px;
 }
+
+.teach--back:active { background: var(--surface); }
 
 .teach__head {
   display: flex;
@@ -1969,7 +1987,11 @@ input[type="range"] {
   font: inherit;
   text-align: left;
   cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color .14s ease;
 }
+
+.lesson__row--btn:active { background: var(--surface-2); }
 
 .lesson__row--btn span:last-child { color: var(--accent); }
 

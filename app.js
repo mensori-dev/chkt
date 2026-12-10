@@ -1382,6 +1382,7 @@ function openLesson(dayDate, n, sourceRow) {
   const tBtn = $("lessonTeacher");
   if (tBtn) {
     tBtn.addEventListener("click", () => {
+      haptic("soft");
       // Если шторка ещё въезжает, отменяем показ, чтобы она не открылась
       // поверх «Справки».
       lessonAbort = true;
@@ -1470,7 +1471,64 @@ function teacherLessonsHTML(t) {
   return out.join("");
 }
 
-function renderTeachers(q) {
+let teachSwapTimer = 0;
+let teachListScroll = 0;
+
+function noMotion() {
+  return settings.motion === "reduced" ||
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+// Прокрутка внутри «Справки». Без аргумента — к началу списка преподавателей.
+// Длинные расстояния проходим сразу: плавный скролл на тысячу пикселей
+// выглядит как зависание, а кроссфейд и так скрывает подмену.
+function scrollTeach(top, smooth) {
+  const page = $("screen-calls");
+  if (!page) return;
+  let y = top;
+  if (typeof y !== "number") {
+    const box = $("teachList");
+    y = page.scrollTop + box.getBoundingClientRect().top - page.getBoundingClientRect().top - 10;
+  }
+  const target = Math.max(0, y);
+  const far = Math.abs(target - page.scrollTop) > 320;
+  page.scrollTo({
+    top: target,
+    behavior: smooth && !far && !noMotion() ? "smooth" : "auto",
+  });
+}
+
+// Смена содержимого списка: короткий уход, подмена, мягкий вход.
+// Анимируются только opacity и transform, высота меняется сразу.
+function paintTeachers(html, hintText, after) {
+  const box = $("teachList");
+  const hint = $("teachHint");
+  if (!box || !hint) return;
+  clearTimeout(teachSwapTimer);
+
+  const apply = () => {
+    box.innerHTML = html;
+    hint.textContent = hintText;
+    if (after) after();
+  };
+
+  if (noMotion()) {
+    box.classList.remove("is-out", "is-in");
+    apply();
+    return;
+  }
+
+  box.classList.remove("is-in");
+  box.classList.add("is-out");
+  teachSwapTimer = setTimeout(() => {
+    apply();
+    box.classList.remove("is-out");
+    box.classList.add("is-in");
+    teachSwapTimer = setTimeout(() => box.classList.remove("is-in"), 220);
+  }, 70);
+}
+
+function renderTeachers(q, mode) {
   const box = $("teachList");
   const hint = $("teachHint");
   if (!box || !hint) return;
@@ -1478,8 +1536,7 @@ function renderTeachers(q) {
   if (teacherOpen) {
     const t = buildTeachers().list.find((x) => x.name === teacherOpen);
     if (t) {
-      hint.textContent = "пары на этой неделе";
-      box.innerHTML = teacherLessonsHTML(t);
+      paintTeachers(teacherLessonsHTML(t), "пары на этой неделе", () => scrollTeach(undefined, true));
       return;
     }
     teacherOpen = null;
@@ -1491,15 +1548,17 @@ function renderTeachers(q) {
     ? all.filter((t) => t.name.toLowerCase().replace(/ё/g, "е").includes(needle))
     : all;
 
-  hint.textContent = found.length + " " +
+  const hintText = found.length + " " +
     plural(found.length, "преподаватель", "преподавателя", "преподавателей");
-  box.innerHTML = found.length
+  const html = found.length
     ? found.map((t) =>
       '<button type="button" class="teach" data-teach="' + esc(t.name) + '">' +
       "<span>" + esc(t.name) + "</span>" +
       '<span class="teach__count">' + t.lessons.length + " " +
       plural(t.lessons.length, "пара", "пары", "пар") + "</span></button>").join("")
     : '<p class="teach__empty">Никого не нашёл. Попробуй фамилию.</p>';
+
+  paintTeachers(html, hintText, mode === "back" ? () => scrollTeach(teachListScroll, true) : undefined);
 }
 
 // «Справка»: переключатель между звонками и преподавателями.
@@ -1743,7 +1802,9 @@ function bind() {
 
   $("refTabs").addEventListener("click", (e) => {
     const b = e.target.closest("[data-ref]");
-    if (b) setRefTab(b.dataset.ref);
+    if (!b) return;
+    haptic("soft");
+    setRefTab(b.dataset.ref);
   });
   $("teachSearch").addEventListener("input", (e) => {
     teacherOpen = null;
@@ -1751,12 +1812,16 @@ function bind() {
   });
   $("teachList").addEventListener("click", (e) => {
     if (e.target.closest("[data-teach-back]")) {
+      haptic("soft");
       teacherOpen = null;
-      renderTeachers($("teachSearch").value);
+      renderTeachers($("teachSearch").value, "back");
       return;
     }
     const row = e.target.closest("[data-teach]");
     if (!row) return;
+    haptic("soft");
+    const page = $("screen-calls");
+    teachListScroll = page ? page.scrollTop : 0;
     teacherOpen = row.getAttribute("data-teach");
     $("teachSearch").value = "";
     renderTeachers("");
