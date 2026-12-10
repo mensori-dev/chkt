@@ -1339,7 +1339,10 @@ function openLesson(dayDate, n, sourceRow) {
   const rows = [];
   rows.push('<p class="lesson__subj">' + esc(lesson.subject) + "</p>");
   rows.push('<div class="lesson__row"><span>время</span><span>' + esc(lesson.time) + "</span></div>");
-  if (lesson.teacher) rows.push('<div class="lesson__row"><span>преподаватель</span><span>' + esc(lesson.teacher) + "</span></div>");
+  if (lesson.teacher) {
+    rows.push('<button type="button" class="lesson__row lesson__row--btn" id="lessonTeacher">' +
+      "<span>преподаватель</span><span>" + esc(lesson.teacher) + " ›</span></button>");
+  }
   const room = roomOf(lesson);
   if (room) rows.push('<div class="lesson__row"><span>кабинет</span><span>' + esc(room) + "</span></div>");
   if (lesson.flags && lesson.flags.length) {
@@ -1375,6 +1378,19 @@ function openLesson(dayDate, n, sourceRow) {
 
   rows.push('<button type="button" class="lesson__share" id="lessonShare">скинуть другу</button>');
   $("lessonBody").innerHTML = rows.join("");
+
+  const tBtn = $("lessonTeacher");
+  if (tBtn) {
+    tBtn.addEventListener("click", () => {
+      const sheet = $("lessonSheet");
+      sheet.close();
+      goTo("calls");
+      setRefTab("teachers", lesson.teacher);
+      // Шторка могла ещё въезжать через View Transitions: тогда она откроется
+      // чуть позже, уже поверх «Справки». Закрываем ещё раз на следующем кадре.
+      setTimeout(() => { if (sheet.open) sheet.close(); }, 80);
+    });
+  }
 
   $("lessonShare").addEventListener("click", () => {
     const u = new URL(location.href);
@@ -1487,12 +1503,24 @@ function renderTeachers(q) {
     : '<p class="teach__empty">Никого не нашёл. Попробуй фамилию.</p>';
 }
 
-function openTeachers() {
-  teacherOpen = null;
-  const input = $("teachSearch");
-  if (input) input.value = "";
-  renderTeachers("");
-  showSheetSoft($("teachSheet"));
+// «Справка»: переключатель между звонками и преподавателями.
+// teacher — сразу открыть этого преподавателя (переход из карточки пары).
+function setRefTab(name, teacher) {
+  const tab = name === "teachers" ? "teachers" : "calls";
+  document.querySelectorAll("#refTabs [data-ref]").forEach((b) => {
+    const on = b.dataset.ref === tab;
+    b.classList.toggle("is-on", on);
+    b.setAttribute("aria-selected", on ? "true" : "false");
+  });
+  document.querySelectorAll("[data-refpanel]").forEach((p) => {
+    p.hidden = p.dataset.refpanel !== tab;
+  });
+  if (tab !== "teachers") return;
+  if (teacher) {
+    teacherOpen = teacher;
+    $("teachSearch").value = "";
+  }
+  renderTeachers(teacher ? "" : $("teachSearch").value);
 }
 
 /* мягкое открытие шторки: класс живёт только до конца въезда,
@@ -1701,11 +1729,13 @@ function bind() {
 
   $("lessonClose").addEventListener("click", () => $("lessonSheet").close());
 
-  $("teachOpen").addEventListener("click", openTeachers);
-  $("teachClose").addEventListener("click", () => $("teachSheet").close());
-  $("teachForm").addEventListener("submit", (e) => e.preventDefault());
+  $("refTabs").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-ref]");
+    if (b) setRefTab(b.dataset.ref);
+  });
   $("teachSearch").addEventListener("input", (e) => {
-    if (!teacherOpen) renderTeachers(e.target.value);
+    teacherOpen = null;
+    renderTeachers(e.target.value);
   });
   $("teachList").addEventListener("click", (e) => {
     if (e.target.closest("[data-teach-back]")) {

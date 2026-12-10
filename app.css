@@ -1801,18 +1801,43 @@ input[type="range"] {
   font-size: 13px;
 }
 
-/* ---------- преподаватели ---------- */
+/* ---------- справка: звонки и преподаватели ---------- */
 
-.sheet--teach { max-height: 84vh; }
+.seg {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 14px;
+  border-radius: 14px;
+  background: var(--surface-2);
+}
+
+.seg__btn {
+  flex: 1;
+  padding: 9px 8px;
+  border: 0;
+  border-radius: 11px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 560;
+  cursor: pointer;
+}
+
+.seg__btn.is-on {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 8px 18px -14px #000;
+}
+
+.search--page { margin-bottom: 8px; }
 
 .teachers {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 0 14px 18px;
-  overflow-y: auto;
-  max-height: calc(84vh - 118px);
-  overscroll-behavior: contain;
+  padding: 0 0 18px;
 }
 
 .teach {
@@ -1911,6 +1936,19 @@ input[type="range"] {
 
 .lesson__row span:first-child { color: var(--muted); }
 .lesson__row span:last-child { text-align: right; }
+
+.lesson__row--btn {
+  width: 100%;
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.lesson__row--btn span:last-child { color: var(--accent); }
 
 .lesson__more {
   margin: 14px 0 0;
