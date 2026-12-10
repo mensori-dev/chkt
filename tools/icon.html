@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Иконка приложения</title>
+<style>
+@font-face {
+  font-family: "U";
+  src: url("../fonts/unbounded-700-cyrillic.woff2") format("woff2");
+  font-weight: 700;
+  font-display: block;
+}
+html, body { margin: 0; width: var(--size); height: var(--size); overflow: hidden; background: #1f6b4f; }
+.wrap {
+  position: absolute; inset: 0;
+  display: flex; align-items: center; justify-content: center;
+  background: radial-gradient(120% 120% at 18% 12%, #35906d 0%, #1f6b4f 52%, #164a38 100%);
+}
+.wrap::after {
+  content: "";
+  position: absolute; inset: -40% -60%;
+  background: linear-gradient(105deg, transparent 38%, rgba(255,255,255,.13) 50%, transparent 62%);
+  transform: rotate(-8deg);
+}
+.inner {
+  position: relative;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: calc(var(--size) * 0.012);
+  transform: scale(var(--k));
+}
+.t, .s {
+  font-family: "U", sans-serif;
+  font-weight: 700;
+  color: #fff;
+  line-height: 1;
+  text-shadow: 0 calc(var(--size) * 0.012) calc(var(--size) * 0.047) rgba(0,0,0,.18);
+}
+.t { font-size: calc(var(--size) * 0.231); letter-spacing: calc(var(--size) * -0.012); }
+.s { font-size: calc(var(--size) * 0.069); letter-spacing: calc(var(--size) * 0.002); color: rgba(255,255,255,.88); }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="inner">
+      <div class="t">ЧКТ</div>
+      <div class="s">расписание</div>
+    </div>
+  </div>
+<script>
+// ?s=512 размер холста в px, ?k=0.78 запас под maskable
+const q = new URLSearchParams(location.search);
+const size = Number(q.get("s")) || 512;
+const k = Number(q.get("k")) || 1;
+document.documentElement.style.setProperty("--size", size + "px");
+document.documentElement.style.setProperty("--k", String(k));
+</script>
+</body>
+</html>

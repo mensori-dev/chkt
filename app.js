@@ -187,8 +187,196 @@ window.__onTgScript = function () {
     if (t.setHeaderColor) t.setHeaderColor(THEME_BG[resolvedTheme()] || "#f7f6f3");
     if (t.setBackgroundColor) t.setBackgroundColor(THEME_BG[resolvedTheme()] || "#f7f6f3");
   } catch (e) {}
+  bindHome();
   applyTheme();
 };
+
+/* ---------- иконка на рабочем столе ---------- */
+
+const home = { status: null, checked: false, help: false, attempted: false, events: false };
+
+function isStandalone() {
+  return (window.matchMedia && matchMedia("(display-mode: standalone)").matches) ||
+    window.navigator.standalone === true;
+}
+
+// Ссылка без ?t= и ?g=, чтобы иконка открывала чистый адрес.
+function appLink() {
+  const u = new URL(location.href);
+  u.search = "";
+  u.hash = "";
+  return u.origin + u.pathname;
+}
+
+// tg — метод есть, browser — обычный браузер, old — старый клиент Телеграма.
+function homeSupport() {
+  const t = getTg();
+  // библиотека Телеграма грузится и в браузере, поэтому смотрим на платформу
+  if (!t || !t.platform || t.platform === "unknown") return "browser";
+  if (typeof t.addToHomeScreen !== "function") return "old";
+  if (typeof t.isVersionAtLeast === "function" && !t.isVersionAtLeast("8.0")) return "old";
+  return "tg";
+}
+
+function isIos() {
+  const t = getTg();
+  return /iphone|ipad|ipod/i.test(navigator.userAgent) || (!!t && t.platform === "ios");
+}
+
+function bindHome() {
+  const t = getTg();
+  if (t && !home.events) {
+    home.events = true;
+    try {
+      t.onEvent("homeScreenAdded", () => {
+        home.status = "added";
+        haptic("success");
+        paintHome();
+      });
+      t.onEvent("homeScreenChecked", (e) => {
+        if (e && e.status) home.status = e.status;
+        paintHome();
+      });
+    } catch (e) {}
+  }
+  checkHome();
+}
+
+function checkHome(force) {
+  if (home.checked && !force) return;
+  const t = getTg();
+  if (!t || typeof t.checkHomeScreenStatus !== "function" || homeSupport() !== "tg") {
+    home.checked = true;
+    paintHome();
+    return;
+  }
+  let done = false;
+  const got = (s) => {
+    if (done) return;
+    done = true;
+    home.checked = true;
+    home.status = s || "unknown";
+    paintHome();
+  };
+  try {
+    t.checkHomeScreenStatus(got);
+  } catch (e) {
+    got("unsupported");
+  }
+  // клиент может промолчать: через полторы секунды считаем, что не знаем
+  setTimeout(() => got("unknown"), 1500);
+}
+
+function paintHome() {
+  const card = $("homeCard");
+  if (!card) return;
+  if (isStandalone()) {
+    card.hidden = true;
+    return;
+  }
+  card.hidden = false;
+
+  const support = homeSupport();
+  const added = home.status === "added";
+  const btn = $("addHome");
+  const act = $("addHomeAct");
+  const copy = $("copyLink");
+
+  btn.disabled = added;
+  act.textContent = added ? "готово" : support === "tg" ? "добавить" : "как";
+
+  // метод есть, но диалог не появился: показываем ручной путь и ссылку
+  const tgBroken = support === "tg" && home.attempted && !added;
+  copy.hidden = added || (support === "tg" && !tgBroken);
+
+  let text;
+  if (added) {
+    text = "Иконка уже на рабочем столе. Открывается сразу с расписанием, без чатов.";
+  } else if (tgBroken) {
+    text = "Диалог не появился. Открой " + appLink() + " в браузере и добавь иконку оттуда.";
+  } else if (support === "tg") {
+    text = "Откроется диалог Телеграма. Иконка будет открывать расписание как приложение.";
+  } else if (isIos()) {
+    text = "На iPhone: открой " + appLink() + " в Safari, нажми «Поделиться» и выбери «На экран Домой».";
+  } else if (support === "old") {
+    text = home.help
+      ? "Обнови Телеграм до свежей версии. Если не выходит, открой " + appLink() + " в браузере и добавь оттуда."
+      : "Телеграм на этом телефоне иконки не добавляет. Покажу, как добавить вручную.";
+  } else if (home.help) {
+    text = "В меню браузера выбери «Установить приложение» или «Добавить на главный экран».";
+  } else {
+    text = "Добавь иконку на рабочий стол, чтобы открывать расписание в один тап.";
+  }
+  $("homeHint").textContent = text;
+}
+
+function addHomeClick() {
+  if (home.status === "added") return;
+  haptic("soft");
+  if (homeSupport() === "tg") {
+    const t = getTg();
+    try {
+      t.addToHomeScreen();
+    } catch (e) {
+      home.help = true;
+      paintHome();
+      return;
+    }
+    // событие приходит не везде, поэтому перепроверяем статус сами
+    setTimeout(() => {
+      home.attempted = true;
+      checkHome(true);
+    }, 2500);
+    return;
+  }
+  home.help = true;
+  paintHome();
+}
+
+function legacyCopy(text) {
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.top = "-1000px";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch (e) {
+    return false;
+  }
+}
+
+function copyAppLink() {
+  const link = appLink();
+  const act = $("copyLinkAct");
+  let settled = false;
+  const done = () => {
+    if (settled) return;
+    settled = true;
+    haptic("success");
+    act.textContent = "скопировано";
+    setTimeout(() => { act.textContent = "копировать"; }, 2000);
+  };
+  const fail = () => {
+    if (settled) return;
+    settled = true;
+    haptic("warning");
+    $("homeHint").textContent = link;
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(link).then(done, () => (legacyCopy(link) ? done() : fail()));
+    // в вебвью буфер иногда молчит: не ждём вечно
+    setTimeout(() => {
+      if (!settled) (legacyCopy(link) ? done() : fail());
+    }, 1200);
+    return;
+  }
+  legacyCopy(link) ? done() : fail();
+}
 
 /* ---------- настройки ---------- */
 
@@ -1293,6 +1481,7 @@ function renderMore() {
   $("snowRow").hidden = !(snowWinter() || settings.snow === "on");
   $("optSnow").checked = snowOn();
   $("groupCurrent").textContent = state.group || "—";
+  paintHome();
 
   $("glassHint").textContent = isWeakDevice()
     ? "На этом телефоне размытие выключено ради плавности. Фон и стеклянные панели остаются."
@@ -1976,6 +2165,8 @@ function bind() {
   $("shareToday").addEventListener("click", () => shareSchedule(isoToday()));
   $("shareTomorrow").addEventListener("click", () => shareSchedule(isoPlus(1)));
   $("fbSend").addEventListener("click", sendFeedback);
+  $("addHome").addEventListener("click", addHomeClick);
+  $("copyLink").addEventListener("click", copyAppLink);
   $("addCalendar").addEventListener("click", addToCalendar);
   $("examCalendar").addEventListener("click", examToCalendar);
   $("examShare").addEventListener("click", shareExams);

@@ -5,9 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Расписание ЧКТ</title>
 <meta name="theme-color" content="#f7f6f3">
+<meta name="description" content="Расписание занятий ЧКТ: пары, звонки, преподаватели, экзамены.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231f6b4f'/%3E%3Cpath d='M9 13h14M9 18h14M9 23h9' stroke='%23fff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="ЧКТ">
+<meta name="mobile-web-app-capable" content="yes">
 <link rel="stylesheet" href="fonts.css">
-<link rel="stylesheet" href="app.css?v=21">
+<link rel="stylesheet" href="app.css?v=22">
 <script src="telegram-web-app.js" onload="window.__onTgScript&&window.__onTgScript()"></script>
 </head>
 <body>
@@ -220,6 +227,19 @@
         </button>
       </div>
 
+      <div class="card" id="homeCard">
+        <div class="card__title">На телефоне</div>
+        <button type="button" class="row-btn" id="addHome">
+          <span>Иконка на рабочем столе</span>
+          <span class="row-btn__act" id="addHomeAct">добавить</span>
+        </button>
+        <button type="button" class="row-btn" id="copyLink" hidden>
+          <span>Скопировать ссылку</span>
+          <span class="row-btn__act" id="copyLinkAct">копировать</span>
+        </button>
+        <p class="hint" id="homeHint"></p>
+      </div>
+
       <div class="card">
         <div class="card__title">Поделиться</div>
         <button type="button" class="row-btn" id="shareToday">
@@ -329,6 +349,6 @@
   </dialog>
 
 </div>
-<script src="app.js?v=25"></script>
+<script src="app.js?v=26"></script>
 </body>
 </html>

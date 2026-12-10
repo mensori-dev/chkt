@@ -1,5 +1,6 @@
-const CACHE = "chkt-v20";
-const ASSETS = ["./", "index.html", "app.css", "app.js", "fonts.css", "telegram-web-app.js", "schedule.json", "exams.json", "changelog.json"];
+const CACHE = "chkt-v21";
+const ASSETS = ["./", "index.html", "app.css", "app.js", "fonts.css", "telegram-web-app.js", "schedule.json", "exams.json", "changelog.json",
+  "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png", "icons/icon-maskable-512.png", "icons/apple-touch-icon-180.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(
