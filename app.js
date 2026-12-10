@@ -452,6 +452,43 @@ function plural(n, one, few, many) {
   return many;
 }
 
+// Названия предметов в PDF пляшут: «Физ.культура» и «Физ. культура» — один
+// предмет, «География Сам.раб.» — та же география. Для счётчика пар
+// сравниваем по упрощённому ключу.
+function subjectKey(s) {
+  return String(s || "").toLowerCase().replace(/ё/g, "е")
+    .replace(/сам\.?\s*раб\.?/g, "")
+    .replace(/[^a-zа-я0-9]/g, "");
+}
+
+// Сколько учебных недель прошло с 1 сентября. В январе-августе считаем
+// от сентября прошлого года, чтобы летом счётчик не скакал.
+function weeksThisSemester() {
+  const now = new Date();
+  const year = now.getMonth() >= 8 ? now.getFullYear() : now.getFullYear() - 1;
+  const start = new Date(year, 8, 1);
+  const days = Math.floor((now - start) / 86400000);
+  return Math.max(0, Math.floor(days / 7));
+}
+
+// Примерная оценка «сколько пар уже было»: сколько раз предмет стоит в
+// недельной сетке, столько примерно пар и прошло. Точной истории нет,
+// в расписании лежит только текущая неделя, поэтому и подпись «примерно».
+function subjectEstimate(subject, group) {
+  const key = subjectKey(subject);
+  if (!key) return null;
+  let perWeek = 0;
+  for (const d of (state.data && state.data.days) || []) {
+    for (const l of groupLessons(d, group)) {
+      if (l.n > 0 && subjectKey(l.subject) === key) perWeek++;
+    }
+  }
+  if (!perWeek) return null;
+  const weeks = weeksThisSemester();
+  if (weeks < 1) return null;
+  return perWeek * weeks;
+}
+
 /* ---------- поделиться и календарь ---------- */
 
 const APP_LINK = "https://mensori-dev.github.io/chkt/";
@@ -1311,6 +1348,12 @@ function openLesson(dayDate, n, sourceRow) {
       esc(lesson.flags.map((f) => names[f] || f).join(", ")) + "</span></div>");
   }
 
+  const est = subjectEstimate(lesson.subject, state.group);
+  if (est) {
+    rows.push('<div class="lesson__row"><span>за семестр</span><span>примерно ' +
+      est + " " + plural(est, "пара", "пары", "пар") + "</span></div>");
+  }
+
   if (lesson.teacher && settings.teacher) {
     const list = [];
     for (const d of state.data.days) {
@@ -1351,6 +1394,105 @@ function openLesson(dayDate, n, sourceRow) {
   });
 
   openLessonSheet(sourceRow);
+}
+
+/* ---------- преподаватели ---------- */
+
+let teacherIndex = null;
+let teacherOpen = null;
+
+// Собираем всех преподавателей из расписания. Кэш живёт по отпечатку данных:
+// после обновления расписания список пересобирается сам.
+function buildTeachers() {
+  const stamp = state.data && state.data.generatedAt;
+  if (teacherIndex && teacherIndex.stamp === stamp) return teacherIndex;
+
+  const map = new Map();
+  for (const d of (state.data && state.data.days) || []) {
+    for (const g of Object.keys(d.groups || {})) {
+      for (const l of d.groups[g]) {
+        if (!l.teacher || l.n <= 0) continue;
+        const name = String(l.teacher).trim();
+        if (!map.has(name)) map.set(name, []);
+        map.get(name).push({
+          date: d.date, n: l.n, time: l.time, subject: l.subject,
+          group: g, room: roomOf(l),
+        });
+      }
+    }
+  }
+
+  const list = [...map.entries()]
+    .map(([name, lessons]) => ({ name, lessons }))
+    .sort((a, b) => a.name.localeCompare(b.name, "ru"));
+  teacherIndex = { stamp, list };
+  return teacherIndex;
+}
+
+function teacherLessonsHTML(t) {
+  const byDate = new Map();
+  for (const l of t.lessons) {
+    if (!byDate.has(l.date)) byDate.set(l.date, []);
+    byDate.get(l.date).push(l);
+  }
+
+  const out = ['<button type="button" class="teach teach--back" data-teach-back="1">← все преподаватели</button>'];
+  out.push('<div class="teach__head"><b>' + esc(t.name) + "</b><span>" +
+    t.lessons.length + " " + plural(t.lessons.length, "пара", "пары", "пар") + " на неделе</span></div>");
+
+  for (const date of [...byDate.keys()].sort()) {
+    const items = byDate.get(date).sort((a, b) => {
+      const ra = parseRange(a.time), rb = parseRange(b.time);
+      return (ra ? ra.start : 0) - (rb ? rb.start : 0);
+    });
+    out.push('<div class="teach__day">' + esc(longDate(date)) + "</div>");
+    for (const l of items) {
+      const at = String(l.time || "").split(/[-–]/)[0].trim();
+      out.push('<div class="teach__item"><b>' + esc(at) + " " + esc(l.subject) + "</b><span>" +
+        esc(l.group) + (l.room ? " · каб. " + esc(l.room) : "") + "</span></div>");
+    }
+  }
+  return out.join("");
+}
+
+function renderTeachers(q) {
+  const box = $("teachList");
+  const hint = $("teachHint");
+  if (!box || !hint) return;
+
+  if (teacherOpen) {
+    const t = buildTeachers().list.find((x) => x.name === teacherOpen);
+    if (t) {
+      hint.textContent = "пары на этой неделе";
+      box.innerHTML = teacherLessonsHTML(t);
+      return;
+    }
+    teacherOpen = null;
+  }
+
+  const needle = String(q || "").trim().toLowerCase().replace(/ё/g, "е");
+  const all = buildTeachers().list;
+  const found = needle
+    ? all.filter((t) => t.name.toLowerCase().replace(/ё/g, "е").includes(needle))
+    : all;
+
+  hint.textContent = found.length + " " +
+    plural(found.length, "преподаватель", "преподавателя", "преподавателей");
+  box.innerHTML = found.length
+    ? found.map((t) =>
+      '<button type="button" class="teach" data-teach="' + esc(t.name) + '">' +
+      "<span>" + esc(t.name) + "</span>" +
+      '<span class="teach__count">' + t.lessons.length + " " +
+      plural(t.lessons.length, "пара", "пары", "пар") + "</span></button>").join("")
+    : '<p class="teach__empty">Никого не нашёл. Попробуй фамилию.</p>';
+}
+
+function openTeachers() {
+  teacherOpen = null;
+  const input = $("teachSearch");
+  if (input) input.value = "";
+  renderTeachers("");
+  showSheetSoft($("teachSheet"));
 }
 
 /* мягкое открытие шторки: класс живёт только до конца въезда,
@@ -1558,6 +1700,25 @@ function bind() {
   $("weekList").addEventListener("keydown", listKey);
 
   $("lessonClose").addEventListener("click", () => $("lessonSheet").close());
+
+  $("teachOpen").addEventListener("click", openTeachers);
+  $("teachClose").addEventListener("click", () => $("teachSheet").close());
+  $("teachForm").addEventListener("submit", (e) => e.preventDefault());
+  $("teachSearch").addEventListener("input", (e) => {
+    if (!teacherOpen) renderTeachers(e.target.value);
+  });
+  $("teachList").addEventListener("click", (e) => {
+    if (e.target.closest("[data-teach-back]")) {
+      teacherOpen = null;
+      renderTeachers($("teachSearch").value);
+      return;
+    }
+    const row = e.target.closest("[data-teach]");
+    if (!row) return;
+    teacherOpen = row.getAttribute("data-teach");
+    $("teachSearch").value = "";
+    renderTeachers("");
+  });
 
   document.querySelectorAll(".tab").forEach((b) =>
     b.addEventListener("click", () => {
