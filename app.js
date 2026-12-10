@@ -1382,13 +1382,12 @@ function openLesson(dayDate, n, sourceRow) {
   const tBtn = $("lessonTeacher");
   if (tBtn) {
     tBtn.addEventListener("click", () => {
-      const sheet = $("lessonSheet");
-      sheet.close();
+      // Если шторка ещё въезжает, отменяем показ, чтобы она не открылась
+      // поверх «Справки».
+      lessonAbort = true;
+      $("lessonSheet").close();
       goTo("calls");
       setRefTab("teachers", lesson.teacher);
-      // Шторка могла ещё въезжать через View Transitions: тогда она откроется
-      // чуть позже, уже поверх «Справки». Закрываем ещё раз на следующем кадре.
-      setTimeout(() => { if (sheet.open) sheet.close(); }, 80);
     });
   }
 
@@ -1507,6 +1506,8 @@ function renderTeachers(q) {
 // teacher — сразу открыть этого преподавателя (переход из карточки пары).
 function setRefTab(name, teacher) {
   const tab = name === "teachers" ? "teachers" : "calls";
+  const seg = $("refTabs");
+  if (seg) seg.dataset.at = tab;
   document.querySelectorAll("#refTabs [data-ref]").forEach((b) => {
     const on = b.dataset.ref === tab;
     b.classList.toggle("is-on", on);
@@ -1538,12 +1539,16 @@ function showSheetSoft(sheet, focusDelay) {
 
 /* переход строки в шторку: shared-element через View Transitions,
    иначе — обычный showModal (там шторка въезжает css-анимацией) */
+let lessonAbort = false;
+
 function openLessonSheet(sourceRow) {
   const sheet = $("lessonSheet");
   const wrap = $("lessonWrap") || sheet;
   const canVT = typeof document.startViewTransition === "function" && sourceRow &&
     sourceRow.isConnected && !document.hidden && settings.motion !== "reduced" &&
     !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  lessonAbort = false;
 
   if (!canVT) {
     showSheetSoft(sheet, 80);
@@ -1557,6 +1562,13 @@ function openLessonSheet(sourceRow) {
     sourceRow.style.viewTransitionName = "lesson";
     root.classList.add("vt-run");
     vt = document.startViewTransition(() => {
+      // Пока шторка собиралась, человек мог уйти по ссылке (например,
+      // на преподавателя). Тогда не открываем её поверх новой страницы.
+      if (lessonAbort) {
+        sourceRow.style.viewTransitionName = "";
+        root.classList.remove("vt-run");
+        return;
+      }
       sourceRow.style.viewTransitionName = "";
       sourceRow.style.visibility = "hidden";
       sheet.showModal();

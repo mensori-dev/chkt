@@ -1804,6 +1804,7 @@ input[type="range"] {
 /* ---------- справка: звонки и преподаватели ---------- */
 
 .seg {
+  position: relative;
   display: flex;
   gap: 4px;
   padding: 4px;
@@ -1812,7 +1813,25 @@ input[type="range"] {
   background: var(--surface-2);
 }
 
+/* Бегунок ездит только трансформом: без пересчёта ширины и без layout. */
+.seg__ink {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: calc(50% - 6px);
+  border-radius: 11px;
+  background: var(--surface);
+  box-shadow: 0 8px 18px -14px #000;
+  transition: transform .3s cubic-bezier(.22, .9, .28, 1);
+  will-change: transform;
+}
+
+.seg[data-at="teachers"] .seg__ink { transform: translateX(calc(100% + 4px)); }
+
 .seg__btn {
+  position: relative;
+  z-index: 1;
   flex: 1;
   padding: 9px 8px;
   border: 0;
@@ -1825,10 +1844,14 @@ input[type="range"] {
   cursor: pointer;
 }
 
-.seg__btn.is-on {
-  background: var(--surface);
-  color: var(--text);
-  box-shadow: 0 8px 18px -14px #000;
+.seg__btn.is-on { color: var(--text); }
+
+/* Смена панели: короткий подъём, только opacity и transform. */
+.refpanel { animation: ref-in .26s var(--ease) both; }
+
+@keyframes ref-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
 }
 
 .search--page { margin-bottom: 8px; }
