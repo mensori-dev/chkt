@@ -1,4 +1,4 @@
-const CACHE = "chkt-v18";
+const CACHE = "chkt-v20";
 const ASSETS = ["./", "index.html", "app.css", "app.js", "fonts.css", "telegram-web-app.js", "schedule.json", "exams.json", "changelog.json"];
 
 self.addEventListener("install", (e) => {

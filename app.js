@@ -36,6 +36,7 @@ const defaults = {
   theme: "auto",
   glass: "matte",
   motion: "full",
+  haptics: true,
   size: "normal",
   compact: false,
   teacher: true,
@@ -132,17 +133,21 @@ function sendFeedback() {
       if (code === "ok") {
         box.value = "";
         stateEl.textContent = "Спасибо, дошло. Читаю сам.";
-        haptic("select");
+        haptic("success");
       } else if (code === "limit") {
         stateEl.textContent = "Ты уже писал сегодня несколько раз. Попробуй завтра.";
+        haptic("error");
       } else if (code === "short") {
         stateEl.textContent = "Слишком коротко, напиши чуть подробнее.";
+        haptic("error");
       } else {
         stateEl.textContent = "Не получилось отправить. Попробуй ещё раз.";
+        haptic("error");
       }
     })
     .catch(() => {
       stateEl.textContent = "Сеть подвела. Попробуй ещё раз.";
+      haptic("error");
     })
     .finally(() => {
       btn.disabled = false;
@@ -150,12 +155,25 @@ function sendFeedback() {
 }
 
 function haptic(kind) {
+  if (settings.haptics === false) return;
   const t = getTg();
-  if (!t || !t.HapticFeedback) return;
   try {
-    if (kind === "select") t.HapticFeedback.selectionChanged();
-    else if (kind === "soft") t.HapticFeedback.impactOccurred("light");
-    else t.HapticFeedback.impactOccurred("medium");
+    if (t && t.HapticFeedback) {
+      if (kind === "select") t.HapticFeedback.selectionChanged();
+      else if (kind === "soft") t.HapticFeedback.impactOccurred("light");
+      else if (kind === "success" || kind === "warning" || kind === "error") {
+        t.HapticFeedback.notificationOccurred(kind);
+      } else t.HapticFeedback.impactOccurred("medium");
+      return;
+    }
+    // Вне Телеграма остаётся системная вибрация. iOS её не умеет, там тихо.
+    if (navigator.vibrate) {
+      const pattern = kind === "success" ? [10, 40, 10]
+        : kind === "error" ? [24, 50, 24]
+          : kind === "medium" ? 14
+            : kind === "select" ? 6 : 10;
+      navigator.vibrate(pattern);
+    }
   } catch (e) {}
 }
 
@@ -1271,6 +1289,7 @@ function renderMore() {
 
   $("optCompact").checked = !!settings.compact;
   $("optTeacher").checked = !!settings.teacher;
+  $("optHaptics").checked = settings.haptics !== false;
   $("snowRow").hidden = !(snowWinter() || settings.snow === "on");
   $("optSnow").checked = snowOn();
   $("groupCurrent").textContent = state.group || "—";
@@ -1756,7 +1775,10 @@ function goToInitial(name) {
 /* ---------- старт ---------- */
 
 function bind() {
-  $("groupBtn").addEventListener("click", openGroups);
+  $("groupBtn").addEventListener("click", () => {
+    haptic("soft");
+    openGroups();
+  });
   $("groupList").addEventListener("click", (e) => {
     const b = e.target.closest("[data-group]");
     if (b) pickGroup(b.dataset.group);
@@ -1778,6 +1800,7 @@ function bind() {
   const listTarget = (week) => (e) => {
     const row = e.target.closest(".pair");
     if (!row) return;
+    haptic("soft");
     const date = week ? state.weekDate : isoToday();
     row.classList.remove("tap");
     void row.offsetWidth;
@@ -1798,7 +1821,10 @@ function bind() {
   $("todayList").addEventListener("keydown", listKey);
   $("weekList").addEventListener("keydown", listKey);
 
-  $("lessonClose").addEventListener("click", () => $("lessonSheet").close());
+  $("lessonClose").addEventListener("click", () => {
+    haptic("soft");
+    $("lessonSheet").close();
+  });
 
   $("refTabs").addEventListener("click", (e) => {
     const b = e.target.closest("[data-ref]");
@@ -1829,6 +1855,7 @@ function bind() {
 
   document.querySelectorAll(".tab").forEach((b) =>
     b.addEventListener("click", () => {
+      haptic("select");
       b.classList.remove("spin");
       void b.offsetWidth;
       b.classList.add("spin");
@@ -1900,7 +1927,10 @@ function bind() {
 
   $("bgBlur").addEventListener("change", (e) => setBg({ blur: e.target.checked }));
 
-  $("bgUpload").addEventListener("click", () => $("bgFile").click());
+  $("bgUpload").addEventListener("click", () => {
+    haptic("soft");
+    $("bgFile").click();
+  });
 
   $("bgFile").addEventListener("change", async (e) => {
     const f = e.target.files && e.target.files[0];
@@ -1921,6 +1951,7 @@ function bind() {
   });
 
   $("bgClear").addEventListener("click", () => {
+    haptic("soft");
     setBg({ image: "" });
     applyTheme();
     renderMore();
@@ -1940,6 +1971,7 @@ function bind() {
 
   $("optCompact").addEventListener("change", (e) => setSetting("compact", e.target.checked));
   $("optTeacher").addEventListener("change", (e) => setSetting("teacher", e.target.checked));
+  $("optHaptics").addEventListener("change", (e) => setSetting("haptics", e.target.checked));
   $("optSnow").addEventListener("change", (e) => setSetting("snow", e.target.checked ? "on" : "off"));
   $("shareToday").addEventListener("click", () => shareSchedule(isoToday()));
   $("shareTomorrow").addEventListener("click", () => shareSchedule(isoPlus(1)));
@@ -1950,7 +1982,10 @@ function bind() {
   $("newsClose").addEventListener("click", () => $("newsSheet").close());
   $("newsOk").addEventListener("click", () => $("newsSheet").close());
   $("newsSheet").addEventListener("close", markNewsSeen);
-  $("groupChange").addEventListener("click", openGroups);
+  $("groupChange").addEventListener("click", () => {
+    haptic("soft");
+    openGroups();
+  });
 
   document.querySelectorAll(".page").forEach((p) => {
     p.addEventListener("scroll", () => {
