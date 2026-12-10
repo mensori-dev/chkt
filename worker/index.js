@@ -20,7 +20,13 @@ const DIGEST_DEFAULT = 450;
 const DIGEST_PRESETS = [390, 420, 450, 480, 510, 540]; // 6:30 … 9:00
 const REMIND_PRESETS = [10, 15, 30, 60];
 const AFTER_WINDOW = 10; // минут после конца пары, чтобы прислать «куда дальше»
-const SEND_LIMIT = 45;   // сообщений за один запуск крона (free-план: 50 подзапросов)
+// Free-план Cloudflare даёт 50 подзапросов на запуск, и каждый запрос к D1
+// тоже считается. Отправка сообщения — один подзапрос, поэтому держим запас:
+// 25 сообщений плюс чтения, отметки и служебные запросы укладываются в лимит.
+// Больше 25 в минуту всё равно не влезет, остальное уходит следующим запуском.
+const SEND_LIMIT = 25;
+const CLAIM_CHUNK = 10;  // сколько отметок «отправлено» ставим за один запрос
+const PRUNE_DAYS = 14;   // сколько дней храним отметки об отправках
 const GROUP_DEFAULT_AT = 450; // группам по умолчанию сводка в 7:30
 
 /* ---------- телеграм ---------- */
@@ -209,6 +215,15 @@ function normGroup(s) {
   return String(s || "").toUpperCase().replace(/[\s.]/g, "");
 }
 
+// «расписание» или «пары на завтра» обычным текстом. В чате группы так просят
+// чаще, чем командой, а в личке это просто удобно.
+function plainDay(text) {
+  const s = String(text || "").toLowerCase().replace(/ё/g, "е")
+    .replace(/[«»"'.,!?():;]/g, " ").replace(/\s+/g, " ").trim();
+  if (!/^(расписание|пары)( на (завтра|сегодня))?$/.test(s)) return null;
+  return /завтра/.test(s) ? 1 : 0;
+}
+
 function groupsOf(sched) {
   const set = new Set();
   for (const d of (sched && sched.days) || []) {
@@ -391,6 +406,45 @@ function setMeta(env, key, value) {
 async function meta(env, key) {
   const row = await env.DB.prepare("SELECT value FROM meta WHERE key = ?").bind(key).first();
   return row ? row.value : "";
+}
+
+// Несколько ключей одним запросом. Три очереди читаются на каждом запуске
+// крона, и три отдельных запроса съедали подзапросы, которых всего 50.
+async function metaMany(env, keys) {
+  const list = (keys || []).filter(Boolean);
+  if (!list.length) return {};
+  const r = await env.DB.prepare(
+    "SELECT key, value FROM meta WHERE key IN (" + list.map(() => "?").join(",") + ")"
+  ).bind(...list).all();
+  const out = {};
+  for (const row of (r && r.results) || []) out[row.key] = row.value || "";
+  return out;
+}
+
+/* ---------- отметки об отправке ---------- */
+
+// Отметку «уже отправлено» ставим ДО отправки и одной пачкой. Если писать её
+// после, любой сбой на последнем шаге запуска (лимит подзапросов, ошибка D1)
+// заставлял следующий запуск отправить то же самое ещё раз. 10 декабря так
+// и вышло: одно напоминание повторялось каждую минуту.
+async function claimRows(env, table, cols, rows, returning) {
+  if (!rows.length) return [];
+  const values = rows.map(() => "(" + cols.map(() => "?").join(",") + ")").join(",");
+  const binds = [];
+  for (const r of rows) {
+    for (let i = 0; i < cols.length; i++) binds.push(r[i]);
+  }
+  const res = await env.DB.prepare(
+    "INSERT OR IGNORE INTO " + table + " (" + cols.join(", ") + ") VALUES " + values +
+    " RETURNING " + returning
+  ).bind(...binds).all();
+  return (res && res.results) || [];
+}
+
+function dropRow(env, table, cols, row) {
+  return env.DB.prepare(
+    "DELETE FROM " + table + " WHERE " + cols.map((c) => c + " = ?").join(" AND ")
+  ).bind(...row).run();
 }
 
 /* ---------- тексты ---------- */
@@ -675,6 +729,45 @@ async function sendGroupDay(env, chatId, grp, offset) {
   await say(env, chatId, groupDayText(date, grp, lessons, day, !!offset), groupAppButton(grp));
 }
 
+// Расписание в личку. Вынесено из обработчика кнопок, чтобы то же самое
+// работало на слово «расписание» в чате.
+async function sendUserDay(env, chatId, offset, share) {
+  const u = await getUser(env, chatId);
+  if (!u || !u.grp) {
+    const p = await pickerKb(env, null);
+    await say(env, chatId, "Сначала выбери группу:", p.kb);
+    return;
+  }
+
+  const lp = localNow();
+  let date = lp.date;
+  if (offset) {
+    const d = new Date(lp.date + "T12:00:00Z");
+    d.setUTCDate(d.getUTCDate() + offset);
+    date = d.toISOString().slice(0, 10);
+  }
+  const sched = await getSchedule();
+  const day = ((sched && sched.days) || []).find((d) => d.date === date);
+  const lessons = ((day && day.groups[u.grp]) || []).filter((l) => l.n > 0);
+  const url = APP_URL + "?g=" + encodeURIComponent(u.grp);
+  const lines = lessons.map((l) => l.n + ". " + l.time + " " + l.subject +
+    (roomOf(l) ? ", каб. " + roomOf(l) : "")).join("\n");
+
+  let text;
+  if (!day) {
+    text = (offset ? "На завтра" : "На сегодня") + " расписания пока нет.\n\nПриложение: " + url;
+  } else if (!lessons.length) {
+    text = (offset ? "Завтра" : "Сегодня") + ", " + fmtDay(date) + ": пар нет.\n\nПриложение: " + url;
+  } else if (share) {
+    text = "Расписание ЧКТ · " + u.grp + " · сегодня, " + fmtDay(date) + ":\n" +
+      lines + "\n\nПриложение: " + url;
+  } else {
+    text = (offset ? "Завтра" : "Сегодня") + ", " + fmtDay(date) + ", " + u.grp + ":\n" +
+      lines + "\n\nПриложение: " + url;
+  }
+  await say(env, chatId, text, appButton());
+}
+
 /* ---------- сообщения ---------- */
 
 async function onMessage(env, msg) {
@@ -729,6 +822,13 @@ async function onMessage(env, msg) {
 
   if (cmd === "/start") {
     await say(env, chatId, "Кнопка «Меню» теперь внизу.", menuKb());
+  }
+
+  // Обычный текст «расписание» (и «пары на завтра») без команд.
+  const dOff = plainDay(text);
+  if (dOff !== null) {
+    await sendUserDay(env, chatId, dOff, false);
+    return;
   }
 
   if (cmd === "/group") {
@@ -841,41 +941,7 @@ async function onCallback(env, cb) {
   }
 
   if (data === "share" || data === "day:today" || data === "day:tomorrow") {
-    const u = await getUser(env, chatId);
-    if (!u || !u.grp) {
-      const p = await pickerKb(env, null);
-      await say(env, chatId, "Сначала выбери группу:", p.kb);
-      return;
-    }
-    const lp = localNow();
-    let date = lp.date;
-    if (data === "day:tomorrow") {
-      const d = new Date(lp.date + "T12:00:00Z");
-      d.setUTCDate(d.getUTCDate() + 1);
-      date = d.toISOString().slice(0, 10);
-    }
-    const sched = await getSchedule();
-    const day = ((sched && sched.days) || []).find((d) => d.date === date);
-    const lessons = ((day && day.groups[u.grp]) || []).filter((l) => l.n > 0);
-    const url = APP_URL + "?g=" + encodeURIComponent(u.grp);
-    const lines = lessons.map((l) => l.n + ". " + l.time + " " + l.subject +
-      (roomOf(l) ? ", каб. " + roomOf(l) : "")).join("\n");
-
-    let text;
-    if (!day) {
-      const when = data === "day:tomorrow" ? "На завтра" : "На сегодня";
-      text = when + " расписания пока нет.\n\nПриложение: " + url;
-    } else if (!lessons.length) {
-      const when = data === "day:tomorrow" ? "Завтра" : "Сегодня";
-      text = when + ", " + fmtDay(date) + ": пар нет.\n\nПриложение: " + url;
-    } else if (data === "share") {
-      text = "Расписание ЧКТ · " + u.grp + " · сегодня, " + fmtDay(date) + ":\n" +
-        lines + "\n\nПриложение: " + url;
-    } else {
-      const when = data === "day:tomorrow" ? "Завтра" : "Сегодня";
-      text = when + ", " + fmtDay(date) + ", " + u.grp + ":\n" + lines + "\n\nПриложение: " + url;
-    }
-    await say(env, chatId, text, appButton());
+    await sendUserDay(env, chatId, data === "day:tomorrow" ? 1 : 0, data === "share");
     return;
   }
 
@@ -1023,10 +1089,18 @@ async function onMembership(env, m) {
 
   const existing = await getGroupChat(env, chat.id);
   if (existing) {
-    await env.DB.prepare("UPDATE group_chats SET title = ?, active = 1, last_seen = ? WHERE chat_id = ?")
-      .bind(chat.title || "", localNow().date, chat.id).run();
     // Повышение до админа или снятие ограничения не повод здороваться заново.
-    if (wasIn) return;
+    if (wasIn) {
+      await env.DB.prepare("UPDATE group_chats SET title = ?, active = 1, last_seen = ? WHERE chat_id = ?")
+        .bind(chat.title || "", localNow().date, chat.id).run();
+      return;
+    }
+    // Повторное добавление: включаем чат условным UPDATE. Если параллельный
+    // апдейт уже это сделал, второй раз не здороваемся.
+    const on = await env.DB.prepare(
+      "UPDATE group_chats SET active = 1, title = ?, last_seen = ? WHERE chat_id = ? AND active = 0"
+    ).bind(chat.title || "", localNow().date, chat.id).run();
+    if (!on || !on.meta || !on.meta.changes) return;
     if (existing.grp) {
       await say(env, chat.id,
         "Я снова в чате. Расписание для " + existing.grp + " будет приходить как раньше.",
@@ -1045,7 +1119,15 @@ async function onMembership(env, m) {
   }
 
   const guess = await guessGroupForTitle(env, chat.title);
-  await ensureGroupChat(env, chat);
+  // INSERT OR IGNORE вместо ensureGroupChat: кто первый вставил строку,
+  // тот и здоровается. Второй апдейт про то же добавление молча выходит,
+  // иначе в чат приходят два одинаковых приветствия.
+  const lp = localNow();
+  const ins = await env.DB.prepare(
+    "INSERT OR IGNORE INTO group_chats (chat_id, title, digest, digest_at, notify, active, created, last_seen) " +
+    "VALUES (?, ?, 1, ?, 1, 1, ?, ?)"
+  ).bind(chat.id, chat.title || "", GROUP_DEFAULT_AT, lp.date, lp.date).run();
+  if (!ins || !ins.meta || !ins.meta.changes) return;
 
   if (guess) {
     await env.DB.prepare("UPDATE group_chats SET grp = ? WHERE chat_id = ?").bind(guess, chat.id).run();
@@ -1089,6 +1171,23 @@ async function onGroupMessage(env, msg) {
       await env.DB.prepare("UPDATE group_chats SET grp = ? WHERE chat_id = ?").bind(want, chat.id).run();
       g = await getGroupChat(env, chat.id);
     }
+  }
+
+  // Слово «расписание» в чате присылает расписание на сегодня в любое время.
+  // Не чаще раза в минуту на чат, иначе в разговоре бот будет спамить.
+  const dayOffset = plainDay(text);
+  if (dayOffset !== null) {
+    if (!g.grp) {
+      const p = await pickerKb(env, null, "group");
+      await say(env, chat.id, "Сначала выбери группу:\n\n" + p.text, p.kb);
+      return;
+    }
+    const floodKey = "word:" + chat.id;
+    const last = Number(await meta(env, floodKey) || 0);
+    if (Date.now() - last < 60 * 1000) return;
+    await setMeta(env, floodKey, String(Date.now()));
+    await sendGroupDay(env, chat.id, g.grp, dayOffset);
+    return;
   }
 
   if (cmd === "/start" || cmd === "/help" || cmd === "/меню" || cmd === "/menu") {
@@ -1265,9 +1364,15 @@ async function queueChange(env, entries, lp) {
   return true;
 }
 
-function markSent(env, chatId, id) {
-  return env.DB.prepare("INSERT OR IGNORE INTO announce_sent (chat_id, announce_id) VALUES (?, ?)")
-    .bind(chatId, id).run();
+// Отметки рассылки одной пачкой: по одному запросу на получателя — это
+// ещё столько же подзапросов, сколько самих сообщений, а их всего 50.
+function markSentMany(env, ids, id) {
+  if (!ids.length) return Promise.resolve();
+  const values = ids.map(() => "(?, ?)").join(",");
+  const binds = [];
+  for (const chatId of ids) binds.push(chatId, id);
+  return env.DB.prepare("INSERT OR IGNORE INTO announce_sent (chat_id, announce_id) VALUES " + values)
+    .bind(...binds).run();
 }
 
 async function watchSchedule(env, sched, lp) {
@@ -1307,9 +1412,8 @@ async function watchSchedule(env, sched, lp) {
   await queueChange(env, entries, lp);
 }
 
-async function runAnnounce(env) {
-  const raw = await meta(env, "announce_queue");
-  if (!raw) return 0;
+async function runAnnounce(env, raw, budget) {
+  if (!raw || budget.n <= 0) return 0;
 
   let q = null;
   try { q = JSON.parse(raw); } catch (e) {}
@@ -1322,11 +1426,12 @@ async function runAnnounce(env) {
   const due = (await env.DB.prepare(
     "SELECT u.chat_id, u.grp FROM users u WHERE u.notify = 1 AND u.grp IN (" + marks + ") " +
     "AND NOT EXISTS (SELECT 1 FROM announce_sent a WHERE a.chat_id = u.chat_id AND a.announce_id = ?) " +
-    "ORDER BY u.chat_id LIMIT 25"
+    "ORDER BY u.chat_id LIMIT 20"
   ).bind(...q.groups, q.id).all()).results;
 
   const cache = new Map();
   let sent = 0;
+  const marked = [];
   for (const u of due) {
     let texts = cache.get(u.grp);
     if (!texts) {
@@ -1334,9 +1439,13 @@ async function runAnnounce(env) {
       cache.set(u.grp, texts);
     }
     if (!texts.length) {
-      await markSent(env, u.chat_id, q.id);
+      marked.push(u.chat_id);
       continue;
     }
+    // Человеку уходит весь набор или ничего: половина сообщений хуже,
+    // чем повтор целого набора в следующий запуск.
+    if (texts.length > budget.n) break;
+    budget.n -= texts.length;
 
     let ok = true;
     for (const t of texts) {
@@ -1347,13 +1456,12 @@ async function runAnnounce(env) {
       ok = false;
       break;
     }
-    // Отметку ставим сразу после человека, а не всей партией в конце:
-    // если воркер упрётся в лимит времени, уже отправленное не повторится.
-    if (ok) {
-      await markSent(env, u.chat_id, q.id);
-      sent++;
-    }
+    if (!ok) break;
+    marked.push(u.chat_id);
+    sent++;
+    if (marked.length >= CLAIM_CHUNK) await markSentMany(env, marked.splice(0), q.id);
   }
+  await markSentMany(env, marked.splice(0), q.id);
 
   // Те же изменения уходят в чаты групп. Их немного, поэтому лимит отдельный,
   // а отметки пишем одной пачкой, чтобы не тратить подзапросы.
@@ -1375,6 +1483,8 @@ async function runAnnounce(env) {
       gmarks.push(g.chat_id);
       continue;
     }
+    if (texts.length > budget.n) break;
+    budget.n -= texts.length;
 
     let ok = true;
     for (const t of texts) {
@@ -1388,16 +1498,11 @@ async function runAnnounce(env) {
       ok = false;
       break;
     }
-    if (ok) {
-      gmarks.push(g.chat_id);
-      gsent++;
-    }
+    if (!ok) break;
+    gmarks.push(g.chat_id);
+    gsent++;
   }
-  if (gmarks.length) {
-    await env.DB.batch(gmarks.map((c) =>
-      env.DB.prepare("INSERT OR IGNORE INTO announce_sent (chat_id, announce_id) VALUES (?, ?)").bind(c, q.id)
-    ));
-  }
+  await markSentMany(env, gmarks, q.id);
 
   const left = await env.DB.prepare(
     "SELECT COUNT(*) AS n FROM users u WHERE u.notify = 1 AND u.grp IN (" + marks + ") " +
@@ -1441,9 +1546,8 @@ async function queueRelease(env, version) {
   return { ok: true, queued: true, version: v };
 }
 
-async function runRelease(env) {
-  const raw = await meta(env, "release_queue");
-  if (!raw) return 0;
+async function runRelease(env, raw, budget) {
+  if (!raw || budget.n <= 0) return 0;
 
   let q = null;
   try { q = JSON.parse(raw); } catch (e) {}
@@ -1459,15 +1563,22 @@ async function runRelease(env) {
   ).bind(q.id).all()).results;
 
   let sent = 0;
+  const marked = [];
   for (const u of due) {
+    if (budget.n <= 0) break;
     const r = await say(env, u.chat_id, q.text, appButton());
+    budget.n--;
     if (r && r.ok) {
-      await markSent(env, u.chat_id, q.id);
+      marked.push(u.chat_id);
       sent++;
     } else if (r && (r.error_code === 400 || r.error_code === 403)) {
-      await markSent(env, u.chat_id, q.id);
+      marked.push(u.chat_id);
     } else break;
+    if (marked.length >= CLAIM_CHUNK) {
+      await markSentMany(env, marked.splice(0), q.id);
+    }
   }
+  await markSentMany(env, marked, q.id);
 
   const left = await env.DB.prepare(
     "SELECT COUNT(*) AS n FROM users u WHERE u.notify = 1 " +
@@ -1511,9 +1622,8 @@ async function queueBroadcast(env, text, audience) {
   return { ok: true, total };
 }
 
-async function runBroadcast(env) {
-  const raw = await meta(env, "broadcast_queue");
-  if (!raw) return 0;
+async function runBroadcast(env, raw, budget) {
+  if (!raw || budget.n <= 0) return 0;
 
   let q = null;
   try { q = JSON.parse(raw); } catch (e) {}
@@ -1532,15 +1642,22 @@ async function runBroadcast(env) {
   ).bind(q.id).all()).results;
 
   let sent = 0;
+  const marked = [];
   for (const u of due) {
+    if (budget.n <= 0) break;
     const r = await say(env, u.chat_id, q.text, appButton());
+    budget.n--;
     if (r && r.ok) {
-      await markSent(env, u.chat_id, q.id);
+      marked.push(u.chat_id);
       sent++;
     } else if (r && (r.error_code === 400 || r.error_code === 403)) {
-      await markSent(env, u.chat_id, q.id);
+      marked.push(u.chat_id);
     } else break;
+    if (marked.length >= CLAIM_CHUNK) {
+      await markSentMany(env, marked.splice(0), q.id);
+    }
   }
+  await markSentMany(env, marked, q.id);
 
   const left = await env.DB.prepare("SELECT COUNT(*) AS n " + base).bind(q.id).first();
   q.sent = (q.sent || 0) + sent;
@@ -1624,11 +1741,19 @@ async function runGroupDigest(env, day, lp, limit, examData) {
   ).bind(GROUP_DEFAULT_AT, lp.minutes - 10, GROUP_DEFAULT_AT, lp.minutes, lp.date).all()).results;
   if (!due.length) return 0;
 
+  const batchDue = due.slice(0, Math.max(0, limit - 1));
+  const claimed = new Set(
+    (await claimRows(env, "digest_sent", ["chat_id", "day"],
+      batchDue.map((g) => [g.chat_id, lp.date]), "chat_id"))
+      .map((r) => r.chat_id)
+  );
+  if (!claimed.size) return 0;
+
   const exams = examData || await getExams();
-  const marks = [];
   let sent = 0;
-  for (const g of due) {
-    if (sent >= limit) break;
+  let stop = false;
+  for (const g of batchDue) {
+    if (stop || !claimed.has(g.chat_id)) continue;
     const lessons = (day.groups[g.grp] || []).filter((l) => l.n > 0);
     const notes = [];
     const todayExam = examLineFor(g.grp, exams, lp.date);
@@ -1638,19 +1763,36 @@ async function runGroupDigest(env, day, lp, limit, examData) {
     const text = "Расписание · " + g.grp + "\n\n" + digestText(lp.date, lessons, day, notes.join("\n"));
     const r = await say(env, g.chat_id, text, groupAppButton(g.grp));
     if (r && r.ok) {
-      marks.push(g.chat_id);
       sent++;
     } else if (r && (r.error_code === 400 || r.error_code === 403)) {
       await deactivateGroup(env, g.chat_id);
+    } else {
+      // Телеграм просит подождать: снимаем отметки, чтобы сводка пришла
+      // следующим запуском, и больше в этом запуске не шлём.
+      for (const rest of batchDue) {
+        if (claimed.has(rest.chat_id)) {
+          await dropRow(env, "digest_sent", ["chat_id", "day"], [rest.chat_id, lp.date]);
+        }
+      }
+      stop = true;
     }
   }
-  if (marks.length) {
-    await env.DB.batch(marks.map((c) =>
-      env.DB.prepare("INSERT OR IGNORE INTO digest_sent (chat_id, day) VALUES (?, ?)").bind(c, lp.date)
-    ));
-    await setMeta(env, "last_group_digest", lp.date + " " + lp.hhmm + ", групп " + marks.length);
+  if (sent) {
+    await setMeta(env, "last_group_digest", lp.date + " " + lp.hhmm + ", групп " + sent);
   }
   return sent;
+}
+
+// Ночью раз в сутки убираем старые отметки: без этого таблицы растут
+// и выборка «что уже отправлено» каждый раз читает всё больше строк.
+async function pruneOld(env) {
+  const before = isoDaysAgo(PRUNE_DAYS);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM reminded WHERE day < ?").bind(before),
+    env.DB.prepare("DELETE FROM after_sent WHERE day < ?").bind(before),
+    env.DB.prepare("DELETE FROM digest_sent WHERE day < ?").bind(before),
+    env.DB.prepare("DELETE FROM updates_seen WHERE at < ?").bind(before),
+  ]);
 }
 
 async function runCron(env) {
@@ -1661,15 +1803,22 @@ async function runCron(env) {
     await setMeta(env, "last_cron", lp.date + " " + lp.hhmm + " нет расписания");
     return;
   }
+  if (lp.minutes >= 185 && lp.minutes < 190) await pruneOld(env);
 
   const day = (sched.days || []).find((d) => d.date === lp.date) || null;
   await watchSchedule(env, sched, lp);
   const rows = (await env.DB.prepare(
     "SELECT chat_id, grp, remind, digest, notify, after_next, digest_at, remind_min FROM users WHERE grp IS NOT NULL"
   ).all()).results;
-  let sent = await runRelease(env);
-  sent += await runBroadcast(env);
-  sent += await runAnnounce(env);
+  // Очереди читаем одним запросом и делим общий бюджет отправок между ними.
+  const queues = await metaMany(env, ["release_queue", "broadcast_queue", "announce_queue"]);
+  // Бюджет объектом: функции-рассылки тратят его на каждую попытку отправки,
+  // включая неудачные, иначе счётчик врёт при ошибках Телеграма.
+  const budget = { n: SEND_LIMIT };
+  const relSent = await runRelease(env, queues.release_queue || "", budget);
+  const bcSent = await runBroadcast(env, queues.broadcast_queue || "", budget);
+  const anSent = await runAnnounce(env, queues.announce_queue || "", budget);
+  let sent = relSent + bcSent + anSent;
   let examData = null;
 
   if (day) {
@@ -1696,22 +1845,37 @@ async function runCron(env) {
     }
     due.sort((a, b) => a.left - b.left);
 
-    const batch = [];
-    for (const d of due) {
-      if (sent >= SEND_LIMIT) break;
-      const room = roomOf(d.l);
-      const text = "Через " + d.left + " мин: " + d.l.n + " пара, " + d.l.subject +
-        (room ? ", каб. " + room : "") + ", " + d.l.time;
-      const res = await say(env, d.u.chat_id, text, appButton());
-      if (res && res.ok) {
-        batch.push([d.u.chat_id, lp.date, d.l.n]);
-        sent++;
+    // Отправляем пачками: сначала ставим отметку, потом шлём. Если запуск
+    // оборвётся, повтора не будет, а неотправленное подхватит следующая минута.
+    while (due.length && budget.n > 0) {
+      const take = Math.min(CLAIM_CHUNK, budget.n, due.length);
+      const chunk = due.splice(0, take);
+      const claimed = await claimRows(env, "reminded", ["chat_id", "day", "n"],
+        chunk.map((d) => [d.u.chat_id, lp.date, d.l.n]), "chat_id, n");
+      if (!claimed.length) break;
+      const byKey = new Map(chunk.map((d) => [d.u.chat_id + ":" + d.l.n, d]));
+      for (const row of claimed) {
+        const d = byKey.get(row.chat_id + ":" + row.n);
+        if (!d) continue;
+        const room = roomOf(d.l);
+        const text = "Через " + d.left + " мин: " + d.l.n + " пара, " + d.l.subject +
+          (room ? ", каб. " + room : "") + ", " + d.l.time;
+        const res = await say(env, d.u.chat_id, text, appButton());
+        if (res && res.ok) {
+          sent++;
+          budget.n--;
+          continue;
+        }
+        const code = res && res.error_code;
+        // 400/403: чат закрыт или бот заблокирован, повторять бессмысленно.
+        if (code === 400 || code === 403) continue;
+        // 429 или 5xx: снимаем отметку, чтобы напомнить в следующий запуск.
+        // Дальше в этом запуске не шлём: если Телеграм просит подождать,
+        // остальные сообщения тоже не пройдут.
+        await dropRow(env, "reminded", ["chat_id", "day", "n"], [d.u.chat_id, lp.date, d.l.n]);
+        budget.n = 0;
+        break;
       }
-    }
-    if (batch.length) {
-      await env.DB.batch(batch.map(([c, dayKey, n]) =>
-        env.DB.prepare("INSERT OR IGNORE INTO reminded (chat_id, day, n) VALUES (?, ?, ?)").bind(c, dayKey, n)
-      ));
     }
 
     // «куда дальше» приходит сразу после пары, если следующая есть.
@@ -1738,22 +1902,31 @@ async function runCron(env) {
     }
     afterDue.sort((a, b) => a.l.n - b.l.n);
 
-    const afterBatch = [];
-    for (const d of afterDue) {
-      if (sent >= SEND_LIMIT) break;
-      const room = roomOf(d.next);
-      const at = String(d.next.time || "").split(/[-–]/)[0].trim();
-      const text = "Дальше" + (at ? " в " + at : "") + ": " + d.next.subject + (room ? ", каб. " + room : "");
-      const res = await say(env, d.u.chat_id, text, appButton());
-      if (res && res.ok) {
-        afterBatch.push([d.u.chat_id, lp.date, d.l.n]);
-        sent++;
+    while (afterDue.length && budget.n > 0) {
+      const take = Math.min(CLAIM_CHUNK, budget.n, afterDue.length);
+      const chunk = afterDue.splice(0, take);
+      const claimed = await claimRows(env, "after_sent", ["chat_id", "day", "n"],
+        chunk.map((d) => [d.u.chat_id, lp.date, d.l.n]), "chat_id, n");
+      if (!claimed.length) break;
+      const byKey = new Map(chunk.map((d) => [d.u.chat_id + ":" + d.l.n, d]));
+      for (const row of claimed) {
+        const d = byKey.get(row.chat_id + ":" + row.n);
+        if (!d) continue;
+        const room = roomOf(d.next);
+        const at = String(d.next.time || "").split(/[-–]/)[0].trim();
+        const text = "Дальше" + (at ? " в " + at : "") + ": " + d.next.subject + (room ? ", каб. " + room : "");
+        const res = await say(env, d.u.chat_id, text, appButton());
+        if (res && res.ok) {
+          sent++;
+          budget.n--;
+          continue;
+        }
+        const code = res && res.error_code;
+        if (code === 400 || code === 403) continue;
+        await dropRow(env, "after_sent", ["chat_id", "day", "n"], [d.u.chat_id, lp.date, d.l.n]);
+        budget.n = 0;
+        break;
       }
-    }
-    if (afterBatch.length) {
-      await env.DB.batch(afterBatch.map(([c, dayKey, n]) =>
-        env.DB.prepare("INSERT OR IGNORE INTO after_sent (chat_id, day, n) VALUES (?, ?, ?)").bind(c, dayKey, n)
-      ));
     }
   }
 
@@ -1765,49 +1938,78 @@ async function runCron(env) {
       "AND NOT EXISTS (SELECT 1 FROM digest_sent d WHERE d.chat_id = u.chat_id AND d.day = ?) LIMIT 30"
     ).bind(lp.minutes - 10, lp.minutes, lp.date).all()).results;
 
-    if (due.length) examData = await getExams();
+    // Отметки ставим до отправки: сбой на последнем шаге не должен
+    // превращать утреннюю сводку в сообщение каждую минуту.
     const tomorrow = isoDaysAgo(-1);
-    const okIds = [];
-    for (const u of due) {
-      const lessons = day ? (day.groups[u.grp] || []).filter((l) => l.n > 0) : [];
-      const notes = [];
-      const todayExam = examLineFor(u.grp, examData, lp.date);
-      if (todayExam) notes.push(todayExam);
-      const tomorrowExam = examLineFor(u.grp, examData, tomorrow);
-      if (tomorrowExam) notes.push("Завтра " + tomorrowExam);
-      const res = await say(env, u.chat_id, digestText(lp.date, lessons, day, notes.join("\n")), appButton());
-      if (res && res.ok) okIds.push(u.chat_id);
+    if (due.length) examData = examData || await getExams();
+    while (due.length && budget.n > 0) {
+      const take = Math.min(CLAIM_CHUNK, Math.max(0, budget.n - 1), due.length);
+      if (take <= 0) break;
+      const chunk = due.splice(0, take);
+      const claimed = new Set(
+        (await claimRows(env, "digest_sent", ["chat_id", "day"],
+          chunk.map((u) => [u.chat_id, lp.date]), "chat_id"))
+          .map((r) => r.chat_id)
+      );
+      if (!claimed.size) break;
+      for (const u of chunk) {
+        if (!claimed.has(u.chat_id)) continue;
+        const lessons = day ? (day.groups[u.grp] || []).filter((l) => l.n > 0) : [];
+        const notes = [];
+        const todayExam = examLineFor(u.grp, examData, lp.date);
+        if (todayExam) notes.push(todayExam);
+        const tomorrowExam = examLineFor(u.grp, examData, tomorrow);
+        if (tomorrowExam) notes.push("Завтра " + tomorrowExam);
+        const res = await say(env, u.chat_id, digestText(lp.date, lessons, day, notes.join("\n")), appButton());
+        if (res && res.ok) {
+          sent++;
+          budget.n--;
+          continue;
+        }
+        const code = res && res.error_code;
+        if (code === 400 || code === 403) continue;
+        await dropRow(env, "digest_sent", ["chat_id", "day"], [u.chat_id, lp.date]);
+        budget.n = 0;
+        break;
+      }
     }
-    if (okIds.length) {
-      await env.DB.batch(okIds.map((c) =>
-        env.DB.prepare("INSERT OR IGNORE INTO digest_sent (chat_id, day) VALUES (?, ?)").bind(c, lp.date)
-      ));
-    }
-    sent += okIds.length;
   }
 
-  sent += await runGroupDigest(env, day, lp, Math.max(0, SEND_LIMIT - sent), examData);
+  const gsent = await runGroupDigest(env, day, lp, Math.max(0, budget.n), examData);
+  sent += gsent;
+  budget.n -= gsent;
 
   // поздравление с Новым годом, 31 декабря с 10:00 до 11:00, один раз
-  if (lp.date.endsWith("-12-31") && lp.minutes >= 600 && lp.minutes < 660) {
-    const key = "ny_" + lp.date;
-    if (!(await meta(env, key))) {
-      const list = (await env.DB.prepare(
-        "SELECT chat_id FROM users WHERE grp IS NOT NULL AND (remind = 1 OR digest = 1 OR notify = 1) LIMIT 40"
-      ).all()).results;
-      let ok = 0;
-      for (const u of list) {
-        const r = await say(env, u.chat_id,
-          "С Новым годом! Спасибо, что пользуешься расписанием. Хороших каникул, увидимся в январе.", appButton());
-        if (r && r.ok) ok++;
+  if (lp.date.endsWith("-12-31") && lp.minutes >= 600 && lp.minutes < 660 && budget.n > 0) {
+    const nyId = "ny:" + lp.date;
+    const list = (await env.DB.prepare(
+      "SELECT chat_id FROM users WHERE grp IS NOT NULL AND (remind = 1 OR digest = 1 OR notify = 1) LIMIT 25"
+    ).all()).results;
+    const batch = list.slice(0, Math.max(0, budget.n - 1));
+    const claimed = new Set(
+      (await claimRows(env, "announce_sent", ["chat_id", "announce_id"],
+        batch.map((u) => [u.chat_id, nyId]), "chat_id")).map((r) => r.chat_id)
+    );
+    for (const u of batch) {
+      if (!claimed.has(u.chat_id) || budget.n <= 0) continue;
+      const r = await say(env, u.chat_id,
+        "С Новым годом! Спасибо, что пользуешься расписанием. Хороших каникул, увидимся в январе.", appButton());
+      if (r && r.ok) {
+        sent++;
+        budget.n--;
+        continue;
       }
-      await setMeta(env, key, String(ok));
-      sent += ok;
+      const code = r && r.error_code;
+      if (code === 400 || code === 403) continue;
+      await dropRow(env, "announce_sent", ["chat_id", "announce_id"], [u.chat_id, nyId]);
+      break;
     }
   }
 
   if (sent > 0 || lp.minutes % 10 === 0) {
     await setMeta(env, "last_cron", lp.date + " " + lp.hhmm + ", отправлено " + sent);
+    // Дошли до конца: сбой, если был, больше не актуален.
+    if (lp.minutes % 10 === 0) await setMeta(env, "last_cron_error", "");
   }
 }
 
@@ -2093,6 +2295,7 @@ async function adminPage(env, url) {
   const srcChange = await meta(env, "source_last_change");
 
   const lastCron = await meta(env, "last_cron");
+  const lastCronError = await meta(env, "last_cron_error");
   const lastBuild = await meta(env, "last_build");
   const lastAnnounce = await meta(env, "last_announce");
   const lastRelease = await meta(env, "last_release");
@@ -2331,6 +2534,8 @@ ${fbBlock}
 
 <div class="panel" data-panel="tech" hidden>
 <section><h2>Техника</h2>
+<p class="muted">крон: ${esc(lastCron || "ещё не запускался")}</p>
+<p class="muted">сбой крона: ${lastCronError ? '<span style="color:#ff9b9b">' + esc(lastCronError) + "</span>" : "не было"}</p>
 <p class="muted">вебхук: ${esc(lastWebhook || "ещё не проверял")}${lastWebhookFix ? " · чинил: " + esc(lastWebhookFix) : ""}</p>
 <p class="muted">рассылка о новом расписании: ${esc(lastAnnounce || "ещё не было")}</p><p class="muted">релиз: ${esc(lastRelease || "ещё не рассылали")}${curVersion ? " · версия " + esc(curVersion) : ""}</p>
 ${rq ? '<p class="muted">релиз ' + esc(rq.v || "") + " идёт: отправлено " + Number(rq.sent || 0) + " из " + Number(rq.total || 0) + ", ещё не всё</p>" : ""}
@@ -2615,6 +2820,16 @@ export default {
       return new Response("ok");
     }
 
+    // Один апдейт Телеграм может доставить дважды, если не дождался ответа.
+    // Отметка не даёт ответить на него второй раз: жалоба про два приветствия.
+    const updateId = Number(update.update_id) || 0;
+    if (updateId) {
+      const ins = await env.DB.prepare(
+        "INSERT OR IGNORE INTO updates_seen (update_id, at) VALUES (?, ?)"
+      ).bind(updateId, localNow().date).run();
+      if (!ins || !ins.meta || !ins.meta.changes) return new Response("ok");
+    }
+
     if (update.my_chat_member) {
       await onMembership(env, update.my_chat_member);
     } else if (update.message && update.message.chat) {
@@ -2629,6 +2844,14 @@ export default {
   },
 
   async scheduled(controller, env, ctx) {
-    ctx.waitUntil(runCron(env));
+    ctx.waitUntil(runCron(env).catch(async (e) => {
+      // Сбой крона раньше был невидим: просто «крон давно не запускался».
+      // Пишем текст ошибки, его показывает админка на вкладке «Техника».
+      try {
+        const lp = localNow();
+        const msg = String((e && e.message) || e).slice(0, 300);
+        await setMeta(env, "last_cron_error", lp.date + " " + lp.hhmm + ": " + msg);
+      } catch (e2) {}
+    }));
   },
 };

@@ -49,6 +49,13 @@ CREATE TABLE IF NOT EXISTS announce_sent (
   PRIMARY KEY (chat_id, announce_id)
 );
 
+-- Апдейты, которые уже обработали. Телеграм повторяет доставку, если не
+-- получил ответ вовремя, и без этой таблицы бот здоровался с чатом дважды.
+CREATE TABLE IF NOT EXISTS updates_seen (
+  update_id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS app_users (
   uid TEXT PRIMARY KEY,
   kind TEXT NOT NULL,
@@ -111,3 +118,4 @@ CREATE INDEX IF NOT EXISTS idx_feedback_seen ON feedback(seen);
 CREATE INDEX IF NOT EXISTS idx_source_checks_at ON source_checks(at);
 CREATE INDEX IF NOT EXISTS idx_group_chats_grp ON group_chats(grp);
 CREATE INDEX IF NOT EXISTS idx_group_chats_active ON group_chats(active);
+CREATE INDEX IF NOT EXISTS idx_updates_seen_at ON updates_seen(at);
