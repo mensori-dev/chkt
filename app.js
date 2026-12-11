@@ -64,7 +64,19 @@ function getTg() {
 
 const VISIT_URL = "https://chkt-bot.clownhaise.workers.dev/visit";
 const FEEDBACK_URL = "https://chkt-bot.clownhaise.workers.dev/feedback";
+const SUPPORT_URL = "https://t.tb.ru/pm_short/88vom2l1UZH";
 const DEVICE_KEY = "chkt.uid.v1";
+
+/* Ссылка на поддержку: внутри мини-аппа открываем внешним браузером,
+   банк не грузится во встроенном окне Телеграма. */
+function openSupport() {
+  const tg = getTg();
+  if (tg && typeof tg.openLink === "function") {
+    tg.openLink(SUPPORT_URL);
+    return;
+  }
+  window.open(SUPPORT_URL, "_blank", "noopener");
+}
 
 function deviceId() {
   try {
@@ -2165,6 +2177,10 @@ function bind() {
   $("shareToday").addEventListener("click", () => shareSchedule(isoToday()));
   $("shareTomorrow").addEventListener("click", () => shareSchedule(isoPlus(1)));
   $("fbSend").addEventListener("click", sendFeedback);
+  $("supportPay").addEventListener("click", () => {
+    haptic("soft");
+    openSupport();
+  });
   $("addHome").addEventListener("click", addHomeClick);
   $("copyLink").addEventListener("click", copyAppLink);
   $("addCalendar").addEventListener("click", addToCalendar);

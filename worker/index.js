@@ -1,6 +1,7 @@
 import { diffDays, affectedGroups, buildMessages } from "./diff.js";
 
 const APP_URL = "https://mensori-dev.github.io/chkt/";
+const SUPPORT_URL = "https://t.tb.ru/pm_short/88vom2l1UZH";
 const API = "https://api.telegram.org/bot";
 // Запасной адрес воркера: нужен, чтобы крон мог сам переставить вебхук,
 // если деплой не смог до него достучаться.
@@ -558,6 +559,7 @@ function settingsKb(u) {
         { text: "Добавить в группу", callback_data: "addgroup" },
         { text: "Написать нам", callback_data: "fb" },
       ],
+      [{ text: "Поддержать проект", callback_data: "support" }],
     ],
   };
 }
@@ -963,6 +965,14 @@ async function onCallback(env, cb) {
     await say(env, chatId, FEEDBACK_ASK, {
       inline_keyboard: [[{ text: "Отмена", callback_data: "fb_cancel" }]],
     });
+    return;
+  }
+
+  if (data === "support") {
+    await say(env, chatId,
+      "Расписание делаю сам, приложение бесплатное и без рекламы. " +
+      "Если хочется отблагодарить, вот ссылка, сумма любая.",
+      { inline_keyboard: [[{ text: "Перевести в Т-Банке", url: SUPPORT_URL }]] });
     return;
   }
 
