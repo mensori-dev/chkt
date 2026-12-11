@@ -110,7 +110,15 @@ CREATE TABLE IF NOT EXISTS source_checks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_users_last_seen ON users(last_seen);
+CREATE INDEX IF NOT EXISTS idx_users_grp ON users(grp);
 CREATE INDEX IF NOT EXISTS idx_pings_day ON pings(day);
+-- Крон каждую минуту спрашивает «что уже отправили за сегодня». Без индекса
+-- по day это полный скан таблицы на каждом запуске, и D1 упирается в лимит
+-- 5 млн прочитанных строк в сутки (11.12: 89% к утру).
+CREATE INDEX IF NOT EXISTS idx_reminded_day ON reminded(day);
+CREATE INDEX IF NOT EXISTS idx_after_sent_day ON after_sent(day);
+CREATE INDEX IF NOT EXISTS idx_digest_sent_day ON digest_sent(day);
+CREATE INDEX IF NOT EXISTS idx_announce_sent_ann ON announce_sent(announce_id, chat_id);
 CREATE INDEX IF NOT EXISTS idx_app_users_grp ON app_users(grp);
 CREATE INDEX IF NOT EXISTS idx_app_users_last_seen ON app_users(last_seen);
 CREATE INDEX IF NOT EXISTS idx_app_visits_day ON app_visits(day);

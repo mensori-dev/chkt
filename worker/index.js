@@ -1818,7 +1818,8 @@ async function runCron(env) {
   const day = (sched.days || []).find((d) => d.date === lp.date) || null;
   await watchSchedule(env, sched, lp);
   const rows = (await env.DB.prepare(
-    "SELECT chat_id, grp, remind, digest, notify, after_next, digest_at, remind_min FROM users WHERE grp IS NOT NULL"
+    "SELECT chat_id, grp, remind, digest, notify, after_next, digest_at, remind_min FROM users " +
+    "WHERE grp IS NOT NULL AND (remind = 1 OR after_next = 1)"
   ).all()).results;
   // Очереди читаем одним запросом и делим общий бюджет отправок между ними.
   const queues = await metaMany(env, ["release_queue", "broadcast_queue", "announce_queue"]);
@@ -1831,7 +1832,7 @@ async function runCron(env) {
   let sent = relSent + bcSent + anSent;
   let examData = null;
 
-  if (day) {
+  if (day && lp.minutes >= 420 && lp.minutes <= 1230) {
     const doneRows = (await env.DB.prepare("SELECT chat_id, n FROM reminded WHERE day = ?").bind(lp.date).all()).results;
     const done = new Set(doneRows.map((r) => r.chat_id + ":" + r.n));
     const due = [];
