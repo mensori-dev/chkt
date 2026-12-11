@@ -29,6 +29,7 @@ const SEND_LIMIT = 25;
 const CLAIM_CHUNK = 10;  // сколько отметок «отправлено» ставим за один запрос
 const PRUNE_DAYS = 14;   // сколько дней храним отметки об отправках
 const GROUP_DEFAULT_AT = 450; // группам по умолчанию сводка в 7:30
+const SRC_ALERT_AFTER = 3 * 60 * 60 * 1000; // сколько ждём успешной проверки, прежде чем писать админу
 
 /* ---------- телеграм ---------- */
 
@@ -2164,6 +2165,12 @@ async function recordSourceCheck(env, req) {
   ).bind(at, body.ok ? 1 : 0, clamp(body.ms, 600000), days, changed, clamp(body.exams, 1000),
     String(body.note || "").slice(0, 300)).run();
   if (changed) await setMeta(env, "source_last_change", at + " · дней " + days);
+  // Отчёт уже записан; сбой самой проверки не должен валить ответ функции.
+  try {
+    await noteSourceState(env, {
+      ok: !!body.ok, at, ms: clamp(body.ms, 600000), note: String(body.note || "").slice(0, 300),
+    });
+  } catch (e) {}
 
   // старые строки не нужны; чистим не на каждом отчёте, чтобы не тратить запросы
   if (Math.random() < 0.05) {
@@ -2171,6 +2178,59 @@ async function recordSourceCheck(env, req) {
     await env.DB.prepare("DELETE FROM source_checks WHERE at < ?").bind(cut).run();
   }
   return { ok: true };
+}
+
+// Источник считаем живым, пока есть успешная проверка за последние три часа.
+// «Сбоев подряд» считать нельзя: источник, падающий через раз, серию в шесть
+// не наберёт, а лежать будет сутками. Отметку занимаем атомарно, иначе таймер
+// и кнопка из админки, придя одновременно, пошлют два сообщения.
+async function noteSourceState(env, r) {
+  const row = await env.DB.prepare(
+    "SELECT MAX(CASE WHEN ok = 1 THEN at END) AS ok_at, MIN(at) AS first_at FROM source_checks"
+  ).first();
+  const mark = Date.parse((row && (row.ok_at || row.first_at)) || "");
+  const idle = isNaN(mark) ? 0 : Date.now() - mark;
+
+  if (idle < SRC_ALERT_AFTER) {
+    if (!(await meta(env, "src_alert_sent"))) return;
+    await setMeta(env, "src_alert_sent", "");
+    try { await sendToAdmin(env, "Источник снова отвечает."); } catch (e) {}
+    return;
+  }
+
+  const claim = await env.DB.prepare(
+    "INSERT INTO meta (key, value) VALUES ('src_alert_sent', ?) " +
+    "ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value = ''"
+  ).bind(String(Date.now())).run();
+  if (!claim.meta || !claim.meta.changes) return;
+
+  const hours = Math.floor(idle / 3600000);
+  const mins = Math.round((idle % 3600000) / 60000);
+  const d = new Date(Date.parse(r.at) + TZ);
+  const when = isNaN(d.getTime()) ? r.at
+    : String(d.getUTCDate()).padStart(2, "0") + "." + String(d.getUTCMonth() + 1).padStart(2, "0") +
+      " " + String(d.getUTCHours()).padStart(2, "0") + ":" + String(d.getUTCMinutes()).padStart(2, "0");
+  const took = r.ms >= 1000 ? Math.round(r.ms / 1000) + " с" : (r.ms ? r.ms + " мс" : "ответа не было");
+  const text = "Автосборка расписания: успешной проверки нет " +
+    (hours ? hours + " ч " : "") + mins + " мин." +
+    "\nПоследний отчёт " + when + ", " + took + "." +
+    (r.note ? "\nПричина: " + r.note : "") +
+    "\nЧто делать: открой 21chkt.ru/raspisanie с телефона. Не открывается — дело в сайте, " +
+    "открывается — в админке нажми «Проверить и обновить» и посмотри ответ.";
+
+  // Ошибку отправки не глотаем молча: снимаем отметку для повтора и оставляем след.
+  try {
+    const out = await sendToAdmin(env, text);
+    if (!out || !out.ok) {
+      await setMeta(env, "src_alert_sent", "");
+      await setMeta(env, "src_alert_error", when + " · " + ((out && out.error) || "нет ответа"));
+    } else {
+      await setMeta(env, "src_alert_error", "");
+    }
+  } catch (e) {
+    await setMeta(env, "src_alert_sent", "");
+    await setMeta(env, "src_alert_error", when + " · " + e);
+  }
 }
 
 /* ---------- админка ---------- */
@@ -2307,6 +2367,7 @@ async function adminPage(env, url) {
 
   const lastCron = await meta(env, "last_cron");
   const lastCronError = await meta(env, "last_cron_error");
+  const srcAlertError = await meta(env, "src_alert_error");
   const lastBuild = await meta(env, "last_build");
   const lastAnnounce = await meta(env, "last_announce");
   const lastRelease = await meta(env, "last_release");
@@ -2503,6 +2564,7 @@ ${flash}
 <p class="muted">${esc(srcStats)}</p>
 ${srcChangeLine ? '<p class="muted">' + esc(srcChangeLine) + "</p>" : ""}
 ${srcBadLine ? '<p class="muted">' + esc(srcBadLine) + "</p>" : ""}
+${srcAlertError ? '<p class="muted">алерт не ушёл: ' + esc(srcAlertError) + "</p>" : ""}
 <button class="btn" id="srcGo"${srcKey ? "" : " disabled"}>Проверить и обновить</button>
 <a class="btn btn--ghost" href="https://21chkt.ru/raspisanie" target="_blank" rel="noopener">Сайт колледжа</a>
 <p class="muted" id="srcOut">${srcKey ? "кнопка спросит сайт колледжа и, если расписание изменилось, опубликует его." : "кнопка включится, когда функция автосборки пришлёт первый отчёт."}</p>
