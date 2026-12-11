@@ -6,4 +6,6 @@ __pycache__/
 node_modules/
 sa-key.json
 *.key.json
+.cf-token
+.wrangler/
 tools/yandex/function.zip
