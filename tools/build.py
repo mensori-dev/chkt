@@ -50,6 +50,27 @@ def fetch(stem, path, timeout=15, attempts=2):
     raise last
 
 
+def failed_files(stats):
+    """Неудачные файлы в виде «файл: причина» — для текста ошибки."""
+    return [stem + ": " + (info.get("error") or "нет данных")
+            for stem, info in stats.items() if not info.get("ok")]
+
+
+def blocking_files(stats):
+    """Неудачные файлы, из-за которых публиковать нельзя.
+
+    Пустой PDF значит, что сайт ещё не выложил этот день. Сеть, http, битый
+    PDF и отсутствие даты — настоящие сбои, при них сборка отменяется.
+    """
+    return [stem for stem, info in stats.items()
+            if not info.get("ok") and not info.get("empty")]
+
+
+def today_msk():
+    """Сегодняшняя дата по Москве: по ней отсекаем полностью устаревшую сборку."""
+    return datetime.now(timezone(timedelta(hours=3))).date().isoformat()
+
+
 def count_lessons(day):
     return sum(len(v) for v in day["groups"].values())
 
@@ -122,6 +143,9 @@ def collect(download=True, data_dir=None, stats=None, budget=50):
         day, err = parse_file(path)
         if err:
             info["error"] = err
+            # Пустой PDF — это ещё не выложенный день, а не сбой источника.
+            # Остальные ошибки (сеть, http, битый PDF, нет даты) сюда не входят.
+            info["empty"] = (err == "в PDF нет текста")
             print("%s: %s, пропускаю" % (stem, err))
             continue
         if lm:
@@ -162,10 +186,21 @@ def build_payload(days):
 def main(argv):
     local = "--local" in argv
     check_only = "--check" in argv
-    days = collect(not local)
+    stats = {}
+    days = collect(not local, stats=stats)
 
-    if len(days) < 2:
-        print("годных дней меньше двух, сборка отменена")
+    # То же правило, что в облачной функции: пустые PDF не мешают собрать
+    # готовые дни, а сетевой сбой или битый PDF отменяют публикацию целиком.
+    blocking = blocking_files(stats)
+    if not days:
+        print("источник не дал расписание — " + ("; ".join(failed_files(stats)) or "нет дней"))
+        return 1
+    if blocking:
+        print("источник не дал расписание — " + "; ".join(failed_files(stats)))
+        return 1
+    today = today_msk()
+    if all(day["date"] < today for day in days):
+        print("источник дал только прошедшие дни, сборка отменена")
         return 1
 
     # защита от резкого обеднения: в тот же день пар не может стать вдвое меньше

@@ -165,14 +165,35 @@ def run():
         traceback.print_exc()
         return {"ok": False, "error": "источник: " + str(e), "files": stats}
 
-    if len(days) < 2:
-        bad = []
-        for stem, info in stats.items():
-            if not info.get("ok"):
-                bad.append(stem + ": " + (info.get("error") or "нет данных"))
+    # Пустые PDF — ещё не выложенные дни, они публикации не мешают.
+    # Всё остальное (сеть, http, битый PDF, нет даты) — сбой источника:
+    # в таком случае ничего не публикуем, даже если часть дней разобралась.
+    blocking = build.blocking_files(stats)
+    if not days:
+        bad = build.failed_files(stats)
         return {
             "ok": False,
             "error": "источник не дал расписание — " + ("; ".join(bad) or "нет дней"),
+            "files": stats,
+        }
+    if blocking:
+        bad = build.failed_files(stats)
+        return {
+            "ok": False,
+            "error": "источник не дал расписание — " + "; ".join(bad),
+            "days": len(days),
+            "files": stats,
+        }
+
+    # Если все разобранные дни уже прошли, публиковать нечего: это старые
+    # файлы, которые остались на сайте, а новый день ещё не выложили.
+    today = build.today_msk()
+    if all(day["date"] < today for day in days):
+        return {
+            "ok": False,
+            "error": "источник дал только прошедшие дни (" +
+                     ", ".join(day["date"] for day in days) + "), ничего не публикую",
+            "days": len(days),
             "files": stats,
         }
 
