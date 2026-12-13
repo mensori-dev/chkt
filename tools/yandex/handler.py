@@ -131,9 +131,13 @@ def timed_collect(stats):
 
 
 def report(result):
-    """Рассказать воркеру, как прошла проверка. Не должно ломать сборку."""
+    """Рассказать воркеру, как прошла проверка. Не должно ломать сборку.
+
+    Возвращает короткий статус: его видно в ответе функции, поэтому молчащий
+    отчёт больше не приходится искать по логам.
+    """
     if not WORKER_URL or not REFRESH_KEY:
-        return
+        return {"ok": False, "error": "не задан WORKER_URL или REFRESH_KEY"}
     exams = result.get("exams") or {}
     body = {
         "key": REFRESH_KEY,
@@ -144,17 +148,31 @@ def report(result):
         "ms": int(result.get("site_ms") or result.get("ms") or 0),
         "note": str(result.get("error") or "")[:300],
     }
-    try:
-        req = urllib.request.Request(
-            WORKER_URL + "/source-status",
-            data=json.dumps(body).encode("utf-8"),
-            method="POST",
-            headers={"content-type": "application/json", "user-agent": "chkt-yandex/1.0"},
-        )
-        with urllib.request.urlopen(req, timeout=15) as r:
-            r.read()
-    except Exception as e:
-        print("report error:", e)
+    req = urllib.request.Request(
+        WORKER_URL + "/source-status",
+        data=json.dumps(body).encode("utf-8"),
+        method="POST",
+        headers={"content-type": "application/json", "user-agent": "chkt-yandex/1.0"},
+    )
+    last = None
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                text = r.read().decode("utf-8", "replace")
+                return {"ok": True, "status": r.status, "answer": text[:200]}
+        except urllib.error.HTTPError as e:
+            # 403 не лечится повтором: ключ либо свой, либо нет.
+            try:
+                text = e.read().decode("utf-8", "replace")
+            except Exception:
+                text = ""
+            return {"ok": False, "status": e.code, "error": text[:200] or str(e)}
+        except Exception as e:
+            last = e
+            print("report error:", e)
+            if attempt == 0:
+                time.sleep(2)
+    return {"ok": False, "error": str(last)}
 
 
 def run():
@@ -255,5 +273,5 @@ def handler(event, context):
     result["ms"] = int((time.time() - started) * 1000)
     result["site_ms"] = TIMING.get("site_ms", 0)
     result["at"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
-    report(result)
+    result["report"] = report(result)
     return reply(200 if result.get("ok") else 502, result, http)
