@@ -1809,6 +1809,9 @@ async function pruneOld(env) {
 async function runCron(env) {
   const lp = localNow();
   await ensureWebhook(env);
+  // Проверяем раньше расписания: если автосборка замолчала совсем, это не
+  // должно зависеть от того, удалось ли воркеру скачать schedule.json.
+  try { await checkSourceSilence(env); } catch (e) {}
   const sched = await getSchedule();
   if (!sched) {
     await setMeta(env, "last_cron", lp.date + " " + lp.hhmm + " нет расписания");
@@ -2230,6 +2233,62 @@ async function noteSourceState(env, r) {
   } catch (e) {
     await setMeta(env, "src_alert_sent", "");
     await setMeta(env, "src_alert_error", when + " · " + e);
+  }
+}
+
+// Крон видит и полную тишину: recordSourceCheck вызывается только когда отчёт
+// пришёл, поэтому замолчавшая автосборка раньше не давала алерта. Смотрим
+// MAX(at) и пишем, если отчётов нет дольше трёх часов. Отметку делим с
+// noteSourceState, чтобы два сценария не прислали два сообщения.
+async function checkSourceSilence(env) {
+  const row = await env.DB.prepare(
+    "SELECT (SELECT at FROM source_checks ORDER BY at DESC LIMIT 1) AS at, " +
+    "(SELECT ms FROM source_checks ORDER BY at DESC LIMIT 1) AS ms, " +
+    "(SELECT note FROM source_checks ORDER BY at DESC LIMIT 1) AS note, " +
+    "(SELECT value FROM meta WHERE key = 'src_alert_sent') AS alert"
+  ).first();
+  if (row && row.alert) return;
+
+  const mark = Date.parse((row && row.at) || "");
+  const idle = isNaN(mark) ? SRC_ALERT_AFTER + 1 : Date.now() - mark;
+  if (idle < SRC_ALERT_AFTER) return;
+
+  const claim = await env.DB.prepare(
+    "INSERT INTO meta (key, value) VALUES ('src_alert_sent', ?) " +
+    "ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value = ''"
+  ).bind(String(Date.now())).run();
+  if (!claim.meta || !claim.meta.changes) return;
+
+  const advice = "\nЧто делать: открой 21chkt.ru/raspisanie с телефона. Не открывается — дело в сайте, " +
+    "открывается — проверь функцию chkt-schedule в Яндекс Облаке.";
+  let text;
+  if (!row || !row.at) {
+    text = "Автосборка расписания молчит: в source_checks нет ни одного отчёта." + advice;
+  } else {
+    const hours = Math.floor(idle / 3600000);
+    const mins = Math.round((idle % 3600000) / 60000);
+    const d = new Date(Date.parse(row.at) + TZ);
+    const when = isNaN(d.getTime()) ? row.at
+      : String(d.getUTCDate()).padStart(2, "0") + "." + String(d.getUTCMonth() + 1).padStart(2, "0") +
+        " " + String(d.getUTCHours()).padStart(2, "0") + ":" + String(d.getUTCMinutes()).padStart(2, "0");
+    const took = row.ms >= 1000 ? Math.round(row.ms / 1000) + " с" : (row.ms ? row.ms + " мс" : "ответа не было");
+    text = "Автосборка расписания: отчётов нет уже " +
+      (hours ? hours + " ч " : "") + mins + " мин." +
+      "\nПоследний отчёт " + when + ", " + took + "." +
+      (row.note ? "\nПричина: " + row.note : "") + advice;
+  }
+
+  try {
+    const out = await sendToAdmin(env, text);
+    if (!out || !out.ok) {
+      await setMeta(env, "src_alert_sent", "");
+      await setMeta(env, "src_alert_error", "молчание · " + ((out && out.error) || "нет ответа"));
+    } else {
+      await setMeta(env, "src_alert_error", "");
+    }
+  } catch (e) {
+    await setMeta(env, "src_alert_sent", "");
+    await setMeta(env, "src_alert_error", "молчание · " + e);
   }
 }
 
