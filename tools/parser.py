@@ -25,13 +25,14 @@ BELLS = {
 }
 
 PAIR_RE = re.compile(r"^(\d)\s*п\.?$")
+START_TIME_RE = re.compile(r"^(\d{1,2})[.:](\d{2})$")
 TIME_RE = re.compile(r"^(\d{1,2}[.:]\d{2})\s*[-–]\s*(\d{1,2}[.:]\d{2})\s*")
 GROUP_PREFIX_RE = re.compile(r"^[А-Яа-яA-Za-z.\-]+-$")
 GROUP_DIGITS_RE = re.compile(r"^\d{1,2}$")
 
 FLAGS = [
     ("self", re.compile(r"сам\.?\s*раб\.?", re.I)),
-    ("exam", re.compile(r"диф\.?\s*зач", re.I)),
+    ("exam", re.compile(r"диф\.?\s*зач|экзамен", re.I)),
     ("remote", re.compile(r"\(дист\.?\)|дист\.", re.I)),
 ]
 
@@ -181,6 +182,21 @@ def build_lessons(rows):
             else:
                 prefix = None
                 cur_group = g
+
+        # У экзамена в графе номера пары может стоять только время начала.
+        # Сохраняем его как особый режим: номер пары и время окончания неизвестны.
+        start = START_TIME_RE.fullmatch(pair)
+        if start and cur_group and subj:
+            lesson = {
+                "n": 0,
+                "subject": f"{int(start.group(1)):02d}:{start.group(2)} {subj}",
+                "teacher": teach.rstrip(","),
+                "room": room.rstrip(","),
+                "flags": flags_of(subj),
+            }
+            out.setdefault(cur_group, []).append(lesson)
+            last = (cur_group, lesson)
+            continue
 
         if pair and PAIR_RE.match(pair) and cur_group:
             n = int(PAIR_RE.match(pair).group(1))

@@ -1177,7 +1177,8 @@ function renderWeek(animate) {
     const groupDay = day ? (day.groups[state.group] || []) : [];
     const pairs = groupDay.filter((l) => l.n > 0).length;
     const notes = groupDay.length - pairs;
-    const label = pairs ? pairs + " п." : notes ? "практ." : "—";
+    const exam = groupDay.some((l) => l.n === 0 && (l.flags || []).includes("exam"));
+    const label = pairs ? pairs + " п." : exam ? "экз." : notes ? "практ." : "—";
     const cls = ["day"];
     if (date === state.weekDate) cls.push("is-on");
     if (date === isoToday()) cls.push("is-today");
