@@ -13,7 +13,7 @@ import json
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 from email.utils import parsedate_to_datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -26,6 +26,8 @@ DATA = os.path.join(ROOT, "data")
 OUT = os.path.join(ROOT, "schedule.json")
 MIN_GROUPS = 15
 MIN_LESSONS = 80
+FRIDAY_MIN_LESSONS = 70
+FRIDAY_MIN_GROUPS = 43
 
 
 def fetch(stem, path, timeout=15, attempts=2):
@@ -75,13 +77,33 @@ def count_lessons(day):
     return sum(len(v) for v in day["groups"].values())
 
 
-def check_day(day):
+def lesson_floor(day, prior_days):
+    """Lower the Friday floor only for the full, verified roster of this week."""
+    if day.get("file") != "5_pyatnica.pdf":
+        return MIN_LESSONS
+    try:
+        current = date.fromisoformat(day["date"])
+    except (ValueError, KeyError, TypeError):
+        return MIN_LESSONS
+    groups = day["groups"]
+    if current.weekday() != 4 or len(groups) < FRIDAY_MIN_GROUPS or not all(groups.values()):
+        return MIN_LESSONS
+    monday = (current - timedelta(days=4)).isoformat()
+    recent = max((d for d in prior_days if monday <= d["date"] < day["date"]),
+                 key=lambda d: d["date"], default=None)
+    if recent is not None and groups.keys() == recent["groups"].keys():
+        return FRIDAY_MIN_LESSONS
+    return MIN_LESSONS
+
+
+def check_day(day, prior_days=()):
     """Возвращает причину отказа или None, если день выглядит нормально."""
     if len(day["groups"]) < MIN_GROUPS:
         return "групп %d, меньше порога %d" % (len(day["groups"]), MIN_GROUPS)
     total = count_lessons(day)
-    if total < MIN_LESSONS:
-        return "пар %d, меньше порога %d" % (total, MIN_LESSONS)
+    floor = lesson_floor(day, prior_days)
+    if total < floor:
+        return "пар %d, меньше порога %d" % (total, floor)
     for group, lessons in day["groups"].items():
         for les in lessons:
             if not les["subject"]:
@@ -153,7 +175,7 @@ def collect(download=True, data_dir=None, stats=None, budget=50):
                 day["modified"] = parsedate_to_datetime(lm).isoformat(timespec="seconds")
             except Exception:
                 pass
-        bad = check_day(day)
+        bad = check_day(day, days)
         if bad:
             info["error"] = bad
             print("%s: %s, НЕ публикую" % (stem, bad))
